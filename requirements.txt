@@ -1,0 +1,3 @@
+# The ESPHome version CI builds against: the one the ESPHome add-on runs.
+# Dependabot proposes bumps; merge one once the add-on runs that version.
+esphome==2026.11.1

@@ -53,6 +53,8 @@ module has the same 8-pin header.
 
 ## Installation
 
+Requires ESPHome 2026.11.0 or newer.
+
 ```yaml
 external_components:
   source: github://leonardpitzu/esphome_somfy@master
@@ -98,7 +100,7 @@ cover:
     somfy_id: rts_radio
 ```
 
-### With receiver (RX — sync with physical remotes)
+### With receiver (RX - sync with physical remotes)
 
 ```yaml
 remote_receiver:
@@ -153,9 +155,9 @@ The ESPHome device acts like a new Somfy RTS remote identified by `remote_code`.
 ---
 
 <details>
-<summary><h2>iohc configuration (1W — one-way)</h2></summary>
+<summary><h2>iohc configuration (1W - one-way)</h2></summary>
 
-Requires ESPHome 2026.4+ with the native `cc1101` component in packet mode.
+Uses the native `cc1101` component in packet mode.
 
 ```yaml
 spi:
@@ -331,7 +333,7 @@ pairing RF by adding it under `imports:`. Preserve its existing
 `storage_namespace` and `storage_key`: the live NVS value remains authoritative
 and the YAML `initial_rolling_code` is used only if that NVS key is absent.
 
-The Home Assistant forms use one-based slot numbers **1–20**. Slot moves copy
+The Home Assistant forms use one-based slot numbers **1-20**. Slot moves copy
 the controller address, AES key, remote allow-list, calibration and rolling-code
 storage reference without transmitting RF. The old slot is disabled and made
 durable before the destination is created, so an interrupted move cannot leave
@@ -412,14 +414,14 @@ backup to replacement hardware.
 ---
 
 <details>
-<summary><h2>iohc configuration (2W — bidirectional)</h2></summary>
+<summary><h2>iohc configuration (2W - bidirectional)</h2></summary>
 
 2W mode enables authenticated bidirectional communication with io-homecontrol actuators. The controller sends a command, the actuator replies with a cryptographic challenge, and the controller responds to prove it holds the system key. This provides command acknowledgement and status feedback.
 
 ### Requirements
 
-- ESPHome 2026.4+ with native `cc1101` component in packet mode
-- The **system key** (per-installation AES-128 key) — obtained during initial pairing or from a paired controller backup
+- ESPHome 2026.11.0+ with the native `cc1101` component in packet mode
+- The **system key** (per-installation AES-128 key) - obtained during initial pairing or from a paired controller backup
 - The actuator's **node address** (3-byte, e.g. `0xABCDEF`)
 
 ### Protocol overview
@@ -466,7 +468,7 @@ cover:
 
 - TX is always on **868.95 MHz**; RX hops across 3 channels (868.25 / 868.95 / 869.85 MHz) with 2.7 ms dwell time.
 - The session has a 3-second timeout with up to 2 retries.
-- Unlike 1W, 2W frames do not use a rolling code — authentication is challenge/response based.
+- Unlike 1W, 2W frames do not use a rolling code - authentication is challenge/response based.
 - The system key is specific to your installation. It is **not** the public transfer key used by 1W.
 
 </details>
@@ -492,7 +494,7 @@ cover:
 | `somfy_id` | yes | Reference to the `somfy:` hub |
 | `open_duration` | yes | Time for a full open travel |
 | `close_duration` | yes | Time for a full close travel |
-| `my_position` | no, iohc | Estimated 0–100% position of the motor's stored MY/favourite position |
+| `my_position` | no, iohc | Estimated 0-100% position of the motor's stored MY/favourite position |
 | `my_button` | no, iohc | Template button that safely stops, then recalls native MY; requires `my_position` for UI estimation |
 | `storage_namespace` | no | NVS namespace for rolling-code persistence; defaults to `somfy` (max 15 chars) |
 | `storage_key` | yes | NVS key for rolling code persistence (max 15 chars) |
@@ -523,6 +525,19 @@ To calibrate a shutter, first drive it fully closed. Time one uninterrupted trip
 
 The position is dead reckoning, not motor feedback, in 1W mode. End-stop runs correct accumulated error. A factory erase, renamed NVS key, changed controller ID/key, or accidental PROG operation can lose or consume a scarce pairing slot; back up those values before flashing or replacing hardware.
 
+## Development
+
+`requirements.txt` pins the ESPHome version CI builds with (the one the ESPHome add-on runs) and
+`requirements_test.txt` the test tools; dependabot proposes bumps monthly.
+
+```bash
+pip install -r requirements.txt -r requirements_test.txt
+ruff check .
+pytest tests/                                             # component Python, ESPHome mocked
+bash tests/cpp/run.sh                                     # host-side C++ suites
+esphome compile tests/fixtures/test_rts_rx.yaml           # firmware build (also test_rts_tx_only, test_iohc_*)
+```
+
 ## Credits
 
 This project builds on prior work:
@@ -534,4 +549,4 @@ This project builds on prior work:
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

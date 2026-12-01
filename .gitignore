@@ -114,5 +114,8 @@ CTestTestfile.cmake
 tests/build/
 tests/.esphome/
 
-# Agent memory (local only — never publish)
+# Agent memory (local only - never publish)
 AGENTS.md
+
+# ESPHome secrets (Wi-Fi, repo URL with token) live in the add-on, never here
+secrets.yaml
