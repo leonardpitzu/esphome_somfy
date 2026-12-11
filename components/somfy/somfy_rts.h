@@ -61,6 +61,15 @@ public:
   void set_initial_rolling_code(uint16_t code) { this->initial_rolling_code_ = code; }
   void set_repeat_count(int count) { this->repeat_count_ = count; }
 
+  /// Identity and stream name, for the web backup.
+  uint32_t get_remote_code() const { return this->remote_code_; }
+  const char *get_storage_namespace() const { return this->storage_namespace_; }
+  const char *get_storage_key() const { return this->storage_key_; }
+  /// Next rolling code to send; 0 when unreadable or before setup().
+  uint16_t peek_next_rolling_code() const;
+  /// Make `next_code` the next one sent (a restore); false if it was not stored.
+  bool seed_rolling_code(uint16_t next_code);
+
   cover::CoverTraits get_traits() override;
 
 protected:

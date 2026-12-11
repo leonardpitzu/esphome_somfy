@@ -12,6 +12,16 @@ esp32:
 logger:
   level: INFO
 
+# The web backup needs a network; this fixture covers its RTS path.
+wifi:
+  ssid: test-network
+  password: test-password
+
+web_server:
+  version: 3
+  js_url: /somfy/app.js
+  css_url: /somfy/style.css
+
 external_components:
   - source:
       type: local
@@ -31,6 +41,7 @@ somfy:
     type: rts
     remote_transmitter: transmitter
     remote_receiver: receiver
+    web_backup: true
 
 text_sensor:
   - platform: template

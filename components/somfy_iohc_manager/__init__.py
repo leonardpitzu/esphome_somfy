@@ -1,7 +1,7 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import text_sensor
-from esphome.components.somfy import SomfyIohcHub
+from esphome.components.somfy import SomfyIohcHub, web_backup_id
 from esphome.const import (
     CONF_CLOSE_DURATION,
     CONF_ID,
@@ -141,5 +141,10 @@ async def to_code(config):
     for _ in range(config[CONF_MAX_SHUTTERS]):
         CORE.register_platform_component("cover", var)
     cg.add(var.create_slots())
+
+    backup_id = web_backup_id()
+    if backup_id is not None:
+        backup = await cg.get_variable(backup_id)
+        cg.add(backup.set_managed_source(var))
     cg.add_define("USE_SOMFY_IOHC_MANAGER")
     cg.add_define("USE_SOMFY_IOHC_RX")

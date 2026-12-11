@@ -16,6 +16,7 @@ from . import (
     SomfyIohcHub,
     SomfyRtsHub,
     somfy_ns,
+    web_backup_id,
 )
 
 CODEOWNERS = ["@LeonardPitzu"]
@@ -263,9 +264,17 @@ async def to_code(config):
     typ = config[CONF_TYPE]
 
     if typ == TYPE_RTS:
-        await _to_code_rts(config)
+        var = await _to_code_rts(config)
     elif typ == TYPE_IOHC:
-        await _to_code_iohc(config)
+        var = await _to_code_iohc(config)
+
+    backup_id = web_backup_id()
+    if backup_id is not None:
+        backup = await cg.get_variable(backup_id)
+        if typ == TYPE_RTS:
+            cg.add(backup.add_rts_cover(var))
+        else:
+            cg.add(backup.add_iohc_cover(var))
 
 
 async def _to_code_rts(config):
@@ -294,6 +303,7 @@ async def _to_code_rts(config):
     if CONF_DETECTED_REMOTE in config:
         log_sensor = await cg.get_variable(config[CONF_DETECTED_REMOTE])
         cg.add(var.set_log_text_sensor(log_sensor))
+    return var
 
 
 async def _to_code_iohc(config):
@@ -342,3 +352,4 @@ async def _to_code_iohc(config):
         if config.get(CONF_DETECTED_REMOTE):
             log_sensor = await cg.get_variable(config[CONF_DETECTED_REMOTE])
             cg.add(var.set_log_text_sensor(log_sensor))
+    return var

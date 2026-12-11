@@ -16,6 +16,11 @@ wifi:
 api:
   custom_services: true
 
+web_server:
+  version: 3
+  js_url: /somfy/app.js
+  css_url: /somfy/style.css
+
 external_components:
   - source:
       type: local
@@ -49,6 +54,7 @@ somfy:
   - id: iohc_hub
     type: iohc
     cc1101_id: cc1101_radio
+    web_backup: true
 
 text_sensor:
   - platform: template

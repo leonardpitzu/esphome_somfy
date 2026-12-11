@@ -2,11 +2,11 @@
 //
 // These compile the REAL production sources (somfy_rts.cpp, somfy_hub_rts.cpp,
 // somfy_time_based_cover.cpp) against minimal ESPHome stubs in ./stubs, so the
-// behaviour under test is the code that ships — not a re-implementation.
+// behaviour under test is the code that ships, not a re-implementation.
 //
 // Scope: the RX state-sync feature, i.e. "pressing a button on the physical
 // remote keeps the Home Assistant entity in sync". That path has no coverage in
-// the ESPHome compile matrix and can therefore break silently — a successful
+// the ESPHome compile matrix and can therefore break silently: a successful
 // firmware build proves nothing about it.
 //
 // The 433 MHz demodulator (SomfyRtsHub::decode_frame_) is deliberately NOT
@@ -45,12 +45,20 @@ Logger *global_logger = &g_logger;
 }  // namespace esphome
 
 // In-memory replacement for the ESP32 NVS-backed rolling code counter. The real
-// implementation is exercised on-device; here codes only need to advance.
+// implementation is exercised on-device; here codes only need to advance and
+// honour peek/seed, which the web backup uses.
 static uint16_t g_rolling_code = 1;
 NVSRollingCodeStorage::NVSRollingCodeStorage(const char *name, const char *key, uint16_t initial_code)
     : name_(name), key_(key), initial_code_(initial_code) {}
 NVSRollingCodeStorage::~NVSRollingCodeStorage() = default;
 uint16_t NVSRollingCodeStorage::nextCode() { return g_rolling_code++; }
+uint16_t NVSRollingCodeStorage::peekNextCode() { return g_rolling_code; }
+bool NVSRollingCodeStorage::seedNextCode(uint16_t code) {
+  if (code == 0)
+    return false;
+  g_rolling_code = code;
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Assertions
@@ -339,7 +347,7 @@ static void test_traits() {
 
 /// A press makes the remote send the same frame several times, ~143 ms apart,
 /// and the receiver hands us each copy. Repeats must collapse, but the next
-/// press must be acted on immediately however fast it follows — a time-based
+/// press must be acted on immediately however fast it follows; a time-based
 /// mute cannot do both, because its dead time is longer than the repeat period.
 static void test_repeat_burst_collapses_but_new_press_gets_through() {
   printf("RX burst suppression\n");
@@ -375,7 +383,7 @@ static void test_repeat_burst_collapses_but_new_press_gets_through() {
 }
 
 /// While the animation runs it owns current_operation, so a Home Assistant
-/// command has to cancel it — otherwise the entity keeps travelling to the end
+/// command has to cancel it, otherwise the entity keeps travelling to the end
 /// stop and drifts away from what the motor is actually doing.
 static void test_ha_command_cancels_remote_animation() {
   printf("HA command vs. physical remote\n");
@@ -397,6 +405,29 @@ static void test_ha_command_cancels_remote_animation() {
 
   rig.advance(4000);
   check_close(rig.cover.position, at_stop, 0.01f, "position no longer drifts to the end stop");
+}
+
+/// A restored counter must be what the next frame carries: the web restore
+/// seeds the store, and a frame sent with an older code is ignored by motors.
+static void test_seeded_rolling_code_is_transmitted() {
+  printf("Rolling code seed (web restore)\n");
+
+  TestCover bare;
+  check(!bare.seed_rolling_code(0x0100), "seed before setup() is refused");
+  check(bare.peek_next_rolling_code() == 0, "peek before setup() reports no counter");
+
+  Rig rig;
+  check(rig.cover.get_remote_code() == REMOTE_CODE, "remote code is exposed for the backup row");
+  check(std::string(rig.cover.get_storage_key()) == "test", "storage key is exposed for the backup row");
+  check(!rig.cover.seed_rolling_code(0), "seed of 0 is refused");
+  check(rig.cover.seed_rolling_code(0x0100), "seed after setup() is accepted");
+  check(rig.cover.peek_next_rolling_code() == 0x0100, "peek reports the seeded code");
+
+  rig.cover.open();
+  g_millis += 1000;
+  rig.hub.on_receive(remote_base::RemoteReceiveData(as_received(rig.tx.last_data.get_data())));
+  check(rig.detected.last_state.find("0x0100") != std::string::npos, "the next frame carries the seeded code");
+  check(rig.cover.peek_next_rolling_code() == 0x0101, "the counter advances past the transmitted code");
 }
 
 int main() {
@@ -421,6 +452,8 @@ int main() {
   test_repeat_burst_collapses_but_new_press_gets_through();
   printf("\n");
   test_ha_command_cancels_remote_animation();
+  printf("\n");
+  test_seeded_rolling_code_is_transmitted();
 
   printf("\n%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;

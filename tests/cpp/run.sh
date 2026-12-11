@@ -3,6 +3,8 @@
 #   1. io-homecontrol protocol golden vectors (AES oracle: CommonCrypto / OpenSSL)
 #   2. RX-sync animator, the dead-reckoning used to follow a physical remote
 #   3. RTS cover behaviour, incl. the physical-remote -> HA state sync
+#   4. v2 CSV backup codec (web_backup)
+#   5. web-to-main-loop hand-off of the backup routes
 #
 # No ESPHome toolchain needed; ./stubs provides the minimal ESPHome surface.
 # These cover what `esphome compile` cannot: a firmware build succeeding proves
@@ -62,6 +64,13 @@ run_suite "RTS cover" "$TMP/rts_cover" \
   ../../components/somfy/somfy_rts.cpp \
   ../../components/somfy/somfy_hub_rts.cpp \
   ../../components/somfy/somfy_time_based_cover.cpp
+
+run_suite "backup codec" "$TMP/somfy_record" \
+  test_somfy_record.cpp \
+  ../../components/somfy/somfy_record.cpp
+
+run_suite "loop call" "$TMP/somfy_loop_call" \
+  -pthread test_somfy_loop_call.cpp
 
 if [[ "$failed" -ne 0 ]]; then
   echo "One or more C++ suites failed."

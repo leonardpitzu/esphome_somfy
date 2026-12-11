@@ -196,6 +196,10 @@ class SomfyIohcCover : public SomfyTimeBasedCover {
   }
   uint16_t peek_next_rolling_code() const;
   bool runtime_seed_rolling_code(uint16_t next_code);
+  /// Identity and stream name, for the web backup.
+  uint32_t get_remote_code() const { return this->node_id_; }
+  const std::string &get_storage_namespace() const { return this->storage_namespace_; }
+  const std::string &get_storage_key() const { return this->storage_key_; }
   void runtime_clear_receive_remote_codes();
   bool runtime_program();
   void runtime_open();

@@ -100,6 +100,13 @@ std::string hex_encode(const uint8_t *data, size_t length) {
   return output;
 }
 
+/// A 24-bit node id or remote code as the backup file writes it.
+std::string hex_encode_u24(uint32_t value) {
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%06" PRIX32, value & 0x00FFFFFF);
+  return buf;
+}
+
 int hex_digit(char value) {
   if (value >= '0' && value <= '9') return value - '0';
   if (value >= 'a' && value <= 'f') return value - 'a' + 10;
@@ -1542,12 +1549,7 @@ void SomfyIohcManager::set_remote_alias_(
   const RemoteAlias previous = alias;
   alias = {};
   alias.has_record = true;
-  alias.record.magic = REMOTE_ALIAS_MAGIC;
-  alias.record.version = REMOTE_ALIAS_VERSION;
-  alias.record.remote_code = remote & 0x00FFFFFF;
-  alias.record.node_count = static_cast<uint8_t>(node_ids.size());
-  std::copy(node_ids.begin(), node_ids.end(), alias.record.node_ids);
-  alias.record.checksum = remote_alias_checksum_(alias.record);
+  alias.record = alias_record_(remote, node_ids);
 
   const bool changed = !previous.has_record ||
                        previous.record.checksum != alias.record.checksum;
@@ -3163,6 +3165,218 @@ bool SomfyIohcManager::decrypt_record_(
   }
   mbedtls_gcm_free(&context);
   return result == 0;
+}
+
+// ---------------------------------------------------------------------------
+//  Web backup (ManagedBackupSource, see somfy_record.h)
+// ---------------------------------------------------------------------------
+
+ManagedRemoteAliasRecord SomfyIohcManager::alias_record_(
+    uint32_t remote, const std::vector<uint32_t> &node_ids) {
+  ManagedRemoteAliasRecord record{};
+  record.magic = REMOTE_ALIAS_MAGIC;
+  record.version = REMOTE_ALIAS_VERSION;
+  record.remote_code = remote & 0x00FFFFFF;
+  record.node_count = static_cast<uint8_t>(node_ids.size());
+  std::copy(node_ids.begin(), node_ids.end(), record.node_ids);
+  record.checksum = remote_alias_checksum_(record);
+  return record;
+}
+
+std::string SomfyIohcManager::backup_blocked() {
+  if (this->discovery_slot_ >= 0 || this->armed_slot_ >= 0)
+    return "a pairing is in progress";
+  if (this->alias_discovery_active_)
+    return "a remote alias is being learned";
+  for (const auto &managed : this->slots_)
+    if (managed.has_record && (managed.record.flags & FLAG_MOVE_PENDING) != 0)
+      return "a slot move is in progress";
+  ManagedSwapJournal swap{};
+  bool swap_pending = false;
+  if (!this->read_swap_journal_(swap, swap_pending))
+    return "the swap journal is unreadable";
+  if (swap_pending)
+    return "a slot swap is in progress";
+  ManagedTransferJournal transfer{};
+  bool transfer_pending = false;
+  if (!this->read_transfer_journal_(transfer, transfer_pending))
+    return "the transfer journal is unreadable";
+  if (transfer_pending)
+    return "a bridge transfer is in progress";
+  return "";
+}
+
+SlotRow SomfyIohcManager::slot_row_(uint8_t slot) const {
+  const auto &managed = this->slots_[slot];
+  const auto &record = managed.record;
+  SlotRow row;
+  row.slot = slot;
+  row.node_id = record.node_id;
+  memcpy(row.encryption_key, record.encryption_key, sizeof(row.encryption_key));
+  row.state = static_cast<ManagedSlotState>(record.state) == ManagedSlotState::ARCHIVED
+                  ? SlotState::ARCHIVED
+                  : SlotState::ACTIVE;
+  row.physical_remote = record.physical_remote;
+  row.open_ms = record.open_duration_ms;
+  row.close_ms = record_close_duration_ms(record);
+  row.my_position_bp = record.my_position_basis_points;
+  row.repeat_count = record.repeat_count;
+  row.venetian = (record.flags & FLAG_VENETIAN) != 0;
+  if (row.venetian) {
+    row.tilt_steps = record_tilt_steps(record);
+    row.tilt_inverted = (record.flags & FLAG_TILT_INVERTED) != 0;
+    row.my_tilt_step = record_my_tilt_step(record);
+  }
+  // The live stream, not the record's copy: on_rolling_code_ only refreshes
+  // that in RAM. 0 (unreadable or exhausted) becomes an empty cell.
+  row.counter = managed.cover->peek_next_rolling_code();
+  return row;
+}
+
+ManagedSlotRecord SomfyIohcManager::record_from_row_(const SlotRow &row) const {
+  const auto &managed = this->slots_[row.slot];
+  // The same controller keeps its local stream name (an import may have set
+  // it); an empty slot gets its own deterministic one, as restore_service does.
+  ManagedSlotRecord record =
+      managed.has_record ? managed.record : default_record_(row.slot);
+  record.state = static_cast<uint8_t>(row.state == SlotState::ARCHIVED
+                                          ? ManagedSlotState::ARCHIVED
+                                          : ManagedSlotState::ACTIVE);
+  record.flags = 0;
+  record.node_id = row.node_id;
+  memcpy(record.encryption_key, row.encryption_key, sizeof(record.encryption_key));
+  record.physical_remote = row.physical_remote;
+  record.open_duration_ms = row.open_ms;
+  record.close_duration_ms = 0;
+  set_record_close_duration_ms(record, row.close_ms);
+  record.my_position_basis_points = row.my_position_bp;
+  record.repeat_count = row.repeat_count;
+  // The same encoding venetian_service writes.
+  if (row.venetian) {
+    record.flags |= FLAG_VENETIAN;
+    if (row.tilt_inverted)
+      record.flags |= FLAG_TILT_INVERTED;
+    record.flags |= static_cast<uint16_t>(row.tilt_steps) << FLAG_TILT_STEPS_SHIFT;
+    set_record_my_tilt_step(record, row.my_tilt_step);
+  }
+  record.initial_rolling_code = row.counter;
+  record.checksum = record_checksum_(record);
+  return record;
+}
+
+void SomfyIohcManager::append_backup(std::string &body) {
+  for (uint8_t slot = 0; slot < this->slots_.size(); slot++) {
+    const auto &managed = this->slots_[slot];
+    if (!managed.has_record)
+      continue;
+    // Staged and pair-sent slots are mid-pairing: meaningless on another board.
+    const auto state = static_cast<ManagedSlotState>(managed.record.state);
+    if (state != ManagedSlotState::ACTIVE && state != ManagedSlotState::ARCHIVED)
+      continue;
+    const SlotRow row = this->slot_row_(slot);
+    if (row.counter == 0)
+      ESP_LOGE(TAG, "Slot %u: rolling code unreadable, backup row has no counter", slot);
+    body += somfy_slot_line(row);
+  }
+  for (uint8_t index = 0; index < this->remote_aliases_.size(); index++) {
+    const auto &alias = this->remote_aliases_[index];
+    if (!alias.has_record)
+      continue;
+    AliasRow row;
+    row.remote_code = alias.record.remote_code;
+    row.node_ids.assign(alias.record.node_ids,
+                        alias.record.node_ids + alias.record.node_count);
+    body += somfy_alias_line(index, row);
+  }
+}
+
+bool SomfyIohcManager::check_restore(const BackupFile &file,
+                                     std::string &error) const {
+  char where[8];
+  for (const SlotRow &row : file.slots) {
+    snprintf(where, sizeof(where), "slot%02u", static_cast<unsigned>(row.slot));
+    if (row.slot >= this->slots_.size()) {
+      error = std::string(where) + ": this node has only " +
+              std::to_string(this->slots_.size()) + " slots (max_shutters)";
+      return false;
+    }
+    const auto &managed = this->slots_[row.slot];
+    if (managed.has_record && managed.record.node_id != row.node_id) {
+      error = std::string(where) + " holds another controller (" +
+              hex_encode_u24(managed.record.node_id) +
+              "); remove or move it first";
+      return false;
+    }
+    for (uint8_t other = 0; other < this->slots_.size(); other++) {
+      if (other != row.slot && this->slots_[other].has_record &&
+          this->slots_[other].record.node_id == row.node_id) {
+        error = std::string(where) + ": controller " + hex_encode_u24(row.node_id) +
+                " is already in slot " + std::to_string(other);
+        return false;
+      }
+    }
+    if (!record_is_valid_(this->record_from_row_(row))) {
+      error = std::string(where) + ": not a valid slot record";
+      return false;
+    }
+  }
+  size_t new_aliases = 0;
+  for (const AliasRow &row : file.aliases) {
+    if (!remote_alias_is_valid_(alias_record_(row.remote_code, row.node_ids))) {
+      error = "alias " + hex_encode_u24(row.remote_code) + ": not a valid alias";
+      return false;
+    }
+    if (this->find_remote_alias_(row.remote_code) < 0)
+      new_aliases++;
+  }
+  size_t free_aliases = 0;
+  for (const auto &alias : this->remote_aliases_)
+    free_aliases += alias.has_record ? 0 : 1;
+  if (new_aliases > free_aliases) {
+    error = "the alias registry has room for " + std::to_string(free_aliases) +
+            " new aliases, the file adds " + std::to_string(new_aliases);
+    return false;
+  }
+  return true;
+}
+
+bool SomfyIohcManager::apply_restore(const BackupFile &file, std::string &error) {
+  for (const SlotRow &row : file.slots) {
+    auto &managed = this->slots_[row.slot];
+    const ManagedSlotRecord previous = managed.record;
+    const bool had_record = managed.has_record;
+    managed.record = this->record_from_row_(row);
+    managed.has_record = true;
+    // Counter first: if the record write then fails, the slot's stream holds
+    // the restored code and the old record still points at it or at nothing.
+    if (!this->seed_slot_rolling_code_(row.slot, row.counter) ||
+        !this->save_record_(row.slot)) {
+      managed.record = previous;
+      managed.has_record = had_record;
+      error = "storage write failed at slot " + std::to_string(row.slot);
+      return false;
+    }
+    this->apply_slot_(row.slot);
+    this->publish_backup_(row.slot);
+    this->publish_status_("restored", row.slot, "ensure_source_bridge_is_off");
+  }
+  for (const AliasRow &row : file.aliases) {
+    int8_t index = this->find_remote_alias_(row.remote_code);
+    if (index < 0)
+      index = this->find_empty_remote_alias_();
+    auto &alias = this->remote_aliases_[index];  // check_restore counted the room
+    const RemoteAlias previous = alias;
+    alias.has_record = true;
+    alias.record = alias_record_(row.remote_code, row.node_ids);
+    if (!this->save_remote_alias_record_(index)) {
+      alias = previous;
+      error = "storage write failed at alias " + hex_encode_u24(row.remote_code);
+      return false;
+    }
+  }
+  if (!file.aliases.empty())
+    this->apply_all_slots_();
+  return true;
 }
 
 }  // namespace somfy

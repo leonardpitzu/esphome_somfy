@@ -2,6 +2,7 @@
 
 #include "esphome/components/api/custom_api_device.h"
 #include "esphome/components/somfy/somfy_iohc.h"
+#include "esphome/components/somfy/somfy_record.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/component.h"
 
@@ -96,10 +97,16 @@ struct ManagedRemoteAliasRecord {
   uint32_t node_ids[IOHC_MANAGER_MAX_SHUTTERS];
   uint32_t checksum;
 };
+// The backup file names slots and aliases slot00..slot31 / alias00..alias31.
+static_assert(IOHC_MANAGER_MAX_SHUTTERS == BACKUP_MAX_SLOTS &&
+                  IOHC_MANAGER_MAX_REMOTE_ALIASES <= BACKUP_MAX_SLOTS,
+              "Backup v2 slot/alias naming no longer covers the manager");
 static_assert(sizeof(ManagedRemoteAliasRecord) == 144,
               "Remote alias persistence layout changed");
 
-class SomfyIohcManager : public Component, public api::CustomAPIDevice {
+class SomfyIohcManager : public Component,
+                         public api::CustomAPIDevice,
+                         public ManagedBackupSource {
  public:
   void set_hub(SomfyIohcHub *hub) { this->hub_ = hub; }
   void set_status_sensor(text_sensor::TextSensor *sensor) { this->status_sensor_ = sensor; }
@@ -123,6 +130,12 @@ class SomfyIohcManager : public Component, public api::CustomAPIDevice {
   void setup() override;
   void loop() override;
   void dump_config() override;
+
+  // Web backup (somfy_record.h); main loop only.
+  std::string backup_blocked() override;
+  void append_backup(std::string &body) override;
+  bool check_restore(const BackupFile &file, std::string &error) const override;
+  bool apply_restore(const BackupFile &file, std::string &error) override;
   float get_setup_priority() const override { return setup_priority::DATA + 1.0f; }
 
  protected:
@@ -248,6 +261,10 @@ class SomfyIohcManager : public Component, public api::CustomAPIDevice {
   bool save_remote_alias_record_(uint8_t index);
   bool erase_remote_alias_record_(uint8_t index);
   static ManagedSlotRecord default_record_(uint8_t slot);
+  SlotRow slot_row_(uint8_t slot) const;
+  ManagedSlotRecord record_from_row_(const SlotRow &row) const;
+  static ManagedRemoteAliasRecord alias_record_(uint32_t remote,
+                                                const std::vector<uint32_t> &node_ids);
   static uint32_t record_checksum_(const ManagedSlotRecord &record);
   static uint32_t swap_checksum_(const ManagedSwapJournal &journal);
   static uint32_t transfer_checksum_(const ManagedTransferJournal &journal);

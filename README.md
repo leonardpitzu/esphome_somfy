@@ -475,6 +475,69 @@ cover:
 
 ---
 
+## Web UI with backup & restore (web server only)
+
+Setting `web_backup: true` on one `somfy:` hub turns the node's web page into a **somfy control panel**: it
+shows the node's own entities live (covers with Open/Stop/Close and position/tilt sliders, buttons, sensors)
+and adds a **Backup & restore** card with a Download link and an Upload button. The component serves its own
+small frontend (`webserver/app.js` + `style.css`, embedded in the firmware); point `web_server` at it with
+`js_url`/`css_url`. This **replaces the stock ESPHome dashboard** on this node (no `local:` key, and the stock
+logs/OTA cards are gone; OTA still works from the ESPHome dashboard add-on). Manager actions (pairing, swap,
+transfer) stay Home Assistant actions.
+
+```yaml
+web_server:
+  port: 80
+  version: 3
+  js_url: "/somfy/app.js"      # the component serves these when web_backup is on
+  css_url: "/somfy/style.css"  # (a custom js_url and 'local: true' are mutually exclusive)
+  auth:                        # strongly advised: the backup holds controller keys
+    username: admin
+    password: !secret web_password
+
+somfy:
+  - id: iohc_hub
+    type: iohc
+    cc1101_id: cc1101_radio
+    web_backup: true           # one hub only; it covers every somfy cover on the node
+```
+
+> [!WARNING]
+> With `somfy_iohc_manager`, the backup holds every managed slot's **AES controller key in plain hex**.
+> Treat the file as a secret, and protect the web server with `auth:`, since anyone on the network who can
+> reach the page can download it.
+
+- **Download** saves one CSV file (`# somfy backup v2`, then the column header
+  `kind,key,namespace,id,counter,encryption_key,state,physical_remote,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,nodes`).
+  Each `kind` fills only its own columns and leaves the rest empty:
+  - `rts` / `iohc`: one row per YAML cover: its NVS `key` and `namespace`, the `remote_code` as `id`
+    (hex) and the next rolling code as `counter` (decimal; empty if the store can't be read).
+  - `slot`: one row per active or archived manager slot (`slot00`..`slot31`): node id, next rolling
+    code, key, state, physical remote, travel times in ms, MY position in hundredths of a percent, repeat
+    count, and for venetian slots the tilt steps, tilt inversion and MY tilt step.
+  - `alias`: one row per physical-remote alias: the remote in `id`, its node ids in `nodes` (hex,
+    space-separated).
+- You can hand-edit it (a text editor or a spreadsheet) and re-upload it to **resync a rolling code without
+  re-pairing**. A counter may be set lower than the stored one; the motor ignores codes it has already seen,
+  so only do that to undo a mistake.
+- Restore **validates the whole file before it writes anything**: a malformed row, a slot that holds a
+  different controller on this node, or a node id already used by another slot refuses the whole file and
+  changes nothing. Free the slot first (remove or move it), then upload again. Download (409) and restore (422)
+  are refused while pairing, an alias discovery, a slot move, a swap or a transfer is in progress.
+- `rts`/`iohc` rows for covers this node doesn't have, or whose `remote_code` differs, are skipped and
+  logged. `slot` and `alias` rows are skipped on a node without the manager.
+- Restoring a slot **clones a controller identity**: the restored node commands the same motors with the
+  same key and rolling codes. Power off the bridge the backup came from first; two bridges spending one
+  rolling code stream lock each other out.
+- Backup and restore run on the node's main loop, never alongside a press spending a code. If the loop
+  doesn't take the request within 2 s, the node answers 503 and changes nothing; just try again.
+- The encrypted controller backup the manager publishes to Home Assistant (`backup_sensor`) is unchanged.
+
+The routes the component serves (all under `web_backup: true`): `GET /somfy/app.js`, `GET /somfy/style.css`,
+`GET /somfy/backup.csv` (download) and `POST /somfy/restore` (the file as the request body, up to 16 KB).
+
+---
+
 ## Common options
 
 ### Hub (`somfy:`)
@@ -485,6 +548,7 @@ cover:
 | `remote_transmitter` | RTS only | ESPHome `remote_transmitter` ID |
 | `remote_receiver` | no | ESPHome `remote_receiver` ID (enables RX decode) |
 | `cc1101_id` | iohc only | ESPHome `cc1101` component ID |
+| `web_backup` | no | `true` serves the somfy web UI with CSV backup & restore; needs `web_server:`, one hub per node (see [Web UI with backup & restore](#web-ui-with-backup--restore-web-server-only)) |
 
 ### Cover (`platform: somfy`)
 

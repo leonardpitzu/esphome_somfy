@@ -1,0 +1,76 @@
+/* somfy web UI - styling for the component-served frontend (webserver/app.js).
+ * Embedded into the firmware and served at /somfy/style.css; wired in with
+ * `web_server: { css_url: /somfy/style.css }`. Plain CSS, no build step. Light
+ * and dark via prefers-color-scheme so it matches the browser like the stock UI. */
+:root {
+  --bg: #f4f5f7;
+  --card: #ffffff;
+  --fg: #1a1c1e;
+  --muted: #6b7076;
+  --line: #d9dce0;
+  --accent: #2f6fed;
+  --accent-fg: #ffffff;
+  --ok: #1f9d55;
+  --err: #d64545;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --card: #1f2227;
+    --fg: #e6e8ea;
+    --muted: #9aa0a6;
+    --line: #333740;
+    --accent: #5b8dff;
+    --accent-fg: #0b0d10;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 640px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 20px; margin: 8px 0 16px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 20px 0 8px; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 8px 0;
+}
+.row { display: flex; align-items: center; gap: 10px; }
+.row + .row { margin-top: 8px; }
+.name { flex: 1 1 auto; min-width: 0; }
+.name small { display: block; color: var(--muted); font-size: 12px; }
+.state { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button {
+  font: inherit;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+}
+button.ghost { background: transparent; color: var(--fg); }
+button:active { transform: translateY(1px); }
+input {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  min-width: 0;
+}
+input[type="number"] { width: 8ch; }
+input[type="file"] { border: none; background: none; padding: 0; }
+input[type="range"] { flex: 1; border: none; background: none; padding: 0; }
+.hint { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+a { color: var(--accent); }
+pre { white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; color: var(--muted); }
+.offline { color: var(--err); font-size: 13px; margin-left: 8px; }
+.hidden { display: none; }

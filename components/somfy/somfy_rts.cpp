@@ -69,6 +69,14 @@ bool SomfyCover::is_allowed_remote_(uint32_t code) const {
          std::binary_search(this->receive_remote_codes_.begin(), this->receive_remote_codes_.end(), code);
 }
 
+uint16_t SomfyCover::peek_next_rolling_code() const {
+  return this->storage_ == nullptr ? 0 : this->storage_->peekNextCode();
+}
+
+bool SomfyCover::seed_rolling_code(uint16_t next_code) {
+  return this->storage_ != nullptr && this->storage_->seedNextCode(next_code);
+}
+
 // ---------------------------------------------------------------------------
 // Setup
 // ---------------------------------------------------------------------------
