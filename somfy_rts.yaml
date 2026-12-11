@@ -24,8 +24,9 @@ esp32:
 web_server:
   port: 80
   log: false
-  local: true
   version: 3
+  js_url: "/somfy/app.js"      # served by the somfy hub with web_backup: true
+  css_url: "/somfy/style.css"  # (replaces local: true; the two are exclusive)
 
 spi:
   clk_pin: GPIO07
@@ -63,6 +64,7 @@ somfy:
     type: rts
     remote_transmitter: transmitter
     remote_receiver: receiver
+    web_backup: true            # web UI with CSV backup & restore
 
 cover:
   - platform: somfy
