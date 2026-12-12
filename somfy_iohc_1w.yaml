@@ -24,7 +24,7 @@ web_server:
   port: 80
   log: false
   version: 3
-  js_url: "/somfy/app.js"      # served by the somfy hub with web_backup: true
+  js_url: "/somfy/app.js"      # served by the somfy hub when it has slots
   css_url: "/somfy/style.css"  # (replaces local: true; the two are exclusive)
 
 spi:
@@ -57,32 +57,4 @@ somfy:
   - id: iohc_radio
     type: iohc
     cc1101_id: cc1101_radio
-    web_backup: true            # web UI with CSV backup & restore
-
-button:
-  - platform: template
-    id: "program_bedroom_blind"
-    name: "Prog Bedroom Blind"
-    entity_category: config
-    disabled_by_default: true
-  - platform: template
-    id: my_bedroom_blind
-    name: "Bedroom Blind MY"
-
-cover:
-  - platform: somfy
-    type: iohc
-    id: bedroom_blind
-    name: "Bedroom Blind"
-    device_class: shutter
-    open_duration: 30s
-    close_duration: 30s
-    my_position: 50%
-    my_button: my_bedroom_blind
-    storage_key: KeyBedBlind
-    initial_rolling_code: 1
-    repeat_command_count: 6
-    remote_code: 0xAABBCC
-    prog_button: program_bedroom_blind
-    somfy_id: iohc_radio
-    encryption_key: !secret bedroom_blind_iohc_key
+    slots: 8                    # covers made on the web page; each needs a reboot to reach HA

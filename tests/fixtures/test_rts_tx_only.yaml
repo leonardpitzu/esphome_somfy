@@ -1,4 +1,4 @@
-# Minimal ESPHome config to compile-test the somfy RTS cover (TX only, no receiver).
+# Minimal ESPHome config to compile-test the RTS slots (TX only, no receiver).
 esphome:
   name: test-somfy-basic
 
@@ -6,6 +6,15 @@ esp32:
   board: esp32dev
 
 logger:
+
+wifi:
+  ssid: test-network
+  password: test-password
+
+web_server:
+  version: 3
+  js_url: /somfy/app.js
+  css_url: /somfy/style.css
 
 external_components:
   - source:
@@ -21,19 +30,3 @@ somfy:
   - id: rts_hub
     type: rts
     remote_transmitter: transmitter
-
-button:
-  - platform: template
-    id: prog_button
-    name: "Prog Button"
-
-cover:
-  - platform: somfy
-    type: rts
-    name: "Test Cover"
-    open_duration: 40s
-    close_duration: 40s
-    storage_key: TestKey
-    remote_code: 0x123456
-    prog_button: prog_button
-    somfy_id: rts_hub

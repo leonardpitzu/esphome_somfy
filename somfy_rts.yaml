@@ -25,7 +25,7 @@ web_server:
   port: 80
   log: false
   version: 3
-  js_url: "/somfy/app.js"      # served by the somfy hub with web_backup: true
+  js_url: "/somfy/app.js"      # served by the somfy hub when it has slots
   css_url: "/somfy/style.css"  # (replaces local: true; the two are exclusive)
 
 spi:
@@ -54,56 +54,19 @@ remote_receiver:
   pin: GPIO03
   dump: all
 
-text_sensor:
-  - platform: template
-    id: somfy_rx_last
-    name: "Detected Somfy Remote"
-
 somfy:
   - id: rts_radio
     type: rts
     remote_transmitter: transmitter
     remote_receiver: receiver
-    web_backup: true            # web UI with CSV backup & restore
-
-cover:
-  - platform: somfy
-    type: rts
-    id: livingroom_door
-    name: "Living Room Door"
-    device_class: shutter
-    open_duration: 40s
-    close_duration: 40s
-    storage_key: KeyLivingDoor
-    remote_code: 0x335577
-    prog_button: program_livingroom_door
-    somfy_id: rts_radio
-    detected_remote: somfy_rx_last
-    allowed_remotes:
-      - 0x112233
-      - 0xABCDEF
-  - platform: somfy
-    type: rts
-    id: livingroom_window
-    name: "Living Room Window"
-    device_class: shutter
-    open_duration: 40s
-    close_duration: 40s
-    storage_key: KeyLivingWindow
-    remote_code: 0x887766
-    prog_button: program_livingroom_window
-    somfy_id: rts_radio
-    detected_remote: somfy_rx_last
-    allowed_remotes:
-      - 0x334455
-      - 0xAABBCC
-
-button:
-  - platform: template
-    id: "program_livingroom_door"
-    name: "Prog Living Room Door"
-    entity_category: config
-  - platform: template
-    id: "program_livingroom_window"
-    name: "Prog Living Room Window"
-    entity_category: config
+    slots: 8                    # covers made on the web page; each needs a reboot to reach HA
+    # Moving from YAML covers (one release only): list every old cover once,
+    # flash, check the page, take a backup, then delete this block and flash again.
+    # migrate:
+    #   - slot: 0
+    #     label: "Patio Door"   # the old cover name keeps its HA entity
+    #     remote_code: 0x123456
+    #     storage_key: KeyDoor
+    #     open_duration: 40s
+    #     close_duration: 40s
+    #     remotes: [0xABCDEF]         # the old allowed_remotes

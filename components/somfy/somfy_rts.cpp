@@ -3,7 +3,6 @@
 #ifdef USE_SOMFY_RTS
 
 #include "esphome/core/log.h"
-#include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/hal.h"
 #include <cinttypes>
 
@@ -17,16 +16,7 @@ static const char *TAG = "somfy.rts";
 // ---------------------------------------------------------------------------
 
 void SomfyCover::on_rts_frame_(const RtsDecodedFrame &frame) {
-  // Publish to the discovery text sensor regardless of the allow-list, so an
-  // unknown remote can be learned.
-  if (this->log_text_sensor_ != nullptr) {
-    char buf[96];
-    snprintf(buf, sizeof(buf), "0x%06" PRIX32 " %s 0x%04" PRIX16,
-             frame.remote_code, rts_command_name(frame.command), frame.rolling_code);
-    this->log_text_sensor_->publish_state(buf);
-  }
-
-  if (!this->is_allowed_remote_(frame.remote_code))
+  if (!this->enabled_ || !this->is_allowed_remote_(frame.remote_code))
     return;
 
   switch (frame.command) {
@@ -64,9 +54,10 @@ void SomfyCover::stop_rx_sync_() {
   this->publish_state();
 }
 
+// An empty list follows no remote: following any would let a neighbour's
+// remote move the entity.
 bool SomfyCover::is_allowed_remote_(uint32_t code) const {
-  return this->receive_remote_codes_.empty() ||
-         std::binary_search(this->receive_remote_codes_.begin(), this->receive_remote_codes_.end(), code);
+  return std::binary_search(this->receive_remote_codes_.begin(), this->receive_remote_codes_.end(), code);
 }
 
 uint16_t SomfyCover::peek_next_rolling_code() const {
@@ -77,13 +68,20 @@ bool SomfyCover::seed_rolling_code(uint16_t next_code) {
   return this->storage_ != nullptr && this->storage_->seedNextCode(next_code);
 }
 
+void SomfyCover::reconfigure_storage(const std::string &ns, const std::string &key) {
+  this->storage_namespace_ = ns;
+  this->storage_key_ = key;
+  if (this->storage_ != nullptr)
+    this->storage_ = std::make_unique<NVSRollingCodeStorage>(ns.c_str(), key.c_str(), this->initial_rolling_code_);
+}
+
 // ---------------------------------------------------------------------------
 // Setup
 // ---------------------------------------------------------------------------
 
 void SomfyCover::setup() {
   this->storage_ = std::make_unique<NVSRollingCodeStorage>(
-      this->storage_namespace_, this->storage_key_, this->initial_rolling_code_);
+      this->storage_namespace_.c_str(), this->storage_key_.c_str(), this->initial_rolling_code_);
 
   // Register RX callback on hub (if hub has a receiver)
   this->hub_->register_rx_callback([this](const RtsDecodedFrame &frame) {
@@ -102,8 +100,6 @@ void SomfyCover::setup() {
   automationTriggerStop_ = std::make_unique<Automation<>>(this->get_stop_trigger());
   actionTriggerStop_ = std::make_unique<SomfyCoverAction<>>([=, this] { return this->stop(); });
   automationTriggerStop_->add_action(actionTriggerStop_.get());
-
-  this->cover_prog_button_->add_on_press_callback([=, this] { return this->program(); });
 
   this->has_built_in_endstop_ = true;
   this->assumed_state_ = true;
@@ -166,7 +162,7 @@ void SomfyCover::log_and_send_(const char *label, RtsCommand cmd) {
 void SomfyCover::open()    { log_and_send_("OPEN", RtsCommand::Up);    }
 void SomfyCover::close()   { log_and_send_("CLOSE", RtsCommand::Down); }
 void SomfyCover::stop()    { log_and_send_("STOP", RtsCommand::My);    }
-void SomfyCover::program() { log_and_send_("PROG", RtsCommand::Prog);  }
+void SomfyCover::send_prog() { log_and_send_("PROG", RtsCommand::Prog); }
 
 void SomfyCover::build_frame(std::array<uint8_t, 7> &bytes, RtsCommand command, uint16_t code) {
   bytes.fill(0x00);
@@ -195,6 +191,10 @@ void SomfyCover::build_frame(std::array<uint8_t, 7> &bytes, RtsCommand command, 
 }
 
 void SomfyCover::send_command(RtsCommand command) {
+  if (!this->enabled_ || this->remote_code_ == 0) {
+    ESP_LOGW(TAG, "TX refused: no remote configured for this slot");
+    return;
+  }
   const uint16_t rolling_code = this->storage_->nextCode();
   if (rolling_code == 0) {
     ESP_LOGE(TAG, "TX aborted: rolling-code storage unavailable or exhausted");

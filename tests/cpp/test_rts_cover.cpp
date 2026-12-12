@@ -16,11 +16,9 @@
 
 #include "../../components/somfy/somfy_rts.h"
 
-#include "esphome/components/button/button.h"
 #include "esphome/components/logger/logger.h"
 #include "esphome/components/remote_receiver/remote_receiver.h"
 #include "esphome/components/remote_transmitter/remote_transmitter.h"
-#include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/application.h"
 
 #include <cmath>
@@ -142,8 +140,7 @@ remote_base::RawTimings as_received(const remote_base::RawTimings &transmitted) 
 struct Rig {
   remote_transmitter::RemoteTransmitterComponent tx;
   remote_receiver::RemoteReceiverComponent rx;
-  button::Button prog;
-  text_sensor::TextSensor detected;
+  std::vector<somfy::RtsDecodedFrame> heard;  // every frame the hub decoded
   somfy::SomfyRtsHub hub;
   TestCover cover;
 
@@ -160,16 +157,14 @@ struct Rig {
       this->rx.register_listener(&this->hub);
     }
     this->hub.setup();
+    this->hub.register_rx_callback([this](const somfy::RtsDecodedFrame &f) { this->heard.push_back(f); });
 
     this->cover.set_hub(&this->hub);
-    this->cover.set_prog_button(&this->prog);
     this->cover.set_remote_code(REMOTE_CODE);
-    this->cover.set_storage_namespace("somfy");
-    this->cover.set_storage_key("test");
+    this->cover.reconfigure_storage("somfy", "test");
     this->cover.set_repeat_count(2);
     this->cover.set_open_duration(TRAVEL_MS);
     this->cover.set_close_duration(TRAVEL_MS);
-    this->cover.set_log_text_sensor(&this->detected);
     this->cover.add_receive_remote_code(REMOTE_CODE);
     this->cover.setup();
   }
@@ -225,11 +220,12 @@ static void test_setup_registers_cover_on_hub() {
   rig.cover.open();
   g_millis += 1000;
 
-  const int before = rig.detected.publish_count;
+  const size_t before = rig.heard.size();
   rig.hub.on_receive(remote_base::RemoteReceiveData(as_received(rig.tx.last_data.get_data())));
-  check(rig.detected.publish_count > before, "a frame decoded by the hub reaches the cover registered in setup()");
-  check(rig.detected.last_state.find("123456") != std::string::npos, "the transmitted remote code survives the round trip");
-  check(rig.detected.last_state.find("UP") != std::string::npos, "the transmitted command survives the round trip");
+  check(rig.cover.rx_active(), "a frame decoded by the hub reaches the cover registered in setup()");
+  check(rig.heard.size() == before + 1 && rig.heard.back().remote_code == REMOTE_CODE,
+        "the transmitted remote code survives the round trip");
+  check(rig.heard.back().command == somfy::RtsCommand::Up, "the transmitted command survives the round trip");
 }
 
 /// The regression guard: a frame from an allow-listed remote must drive the HA
@@ -316,8 +312,7 @@ static void test_rx_publishes_are_throttled() {
   check(during <= 30, "publishes are throttled well below the loop rate");
 }
 
-/// Frames from remotes outside allowed_remotes must not move the entity, but
-/// must still surface on the discovery text sensor so they can be paired.
+/// Frames from remotes the slot does not follow must not move the entity.
 static void test_foreign_remote_reported_but_ignored() {
   printf("Foreign remote handling\n");
 
@@ -327,9 +322,6 @@ static void test_foreign_remote_reported_but_ignored() {
 
   rig.receive(FOREIGN_CODE, somfy::RtsCommand::Up);
 
-  check(rig.detected.publish_count == 1, "foreign frame is published for discovery");
-  check(rig.detected.last_state.find("ABCDEF") != std::string::npos, "discovery text carries the remote code");
-  check(rig.detected.last_state.find("UP") != std::string::npos, "discovery text names the command");
   check(!rig.cover.rx_active(), "foreign frame does not start an animation");
   check(rig.cover.publish_count == publishes_before, "foreign frame does not touch entity state");
   check_close(rig.cover.position, 0.5f, 0.001f, "position unchanged by a foreign frame");
@@ -363,14 +355,14 @@ static void test_repeat_burst_collapses_but_new_press_gets_through() {
   check(rig.cover.rx_active(), "first copy of the burst starts the animation");
 
   const int cover_publishes = rig.cover.publish_count;
-  const int discovery_publishes = rig.detected.publish_count;
+  const size_t heard_before = rig.heard.size();
 
   for (int repeat = 0; repeat < 4; repeat++) {
     g_millis += 143;  // measured RTS repeat-frame period
     rig.hub.on_receive(remote_base::RemoteReceiveData(up_burst));
   }
   check(rig.cover.publish_count == cover_publishes, "repeats do not restart the animation");
-  check(rig.detected.publish_count == discovery_publishes, "repeats are not re-reported for discovery");
+  check(rig.heard.size() == heard_before, "repeats are not re-reported to listeners");
 
   // Same remote, next rolling code, well inside the old 150 ms dead time.
   rig.cover.stop();
@@ -418,7 +410,6 @@ static void test_seeded_rolling_code_is_transmitted() {
 
   Rig rig;
   check(rig.cover.get_remote_code() == REMOTE_CODE, "remote code is exposed for the backup row");
-  check(std::string(rig.cover.get_storage_key()) == "test", "storage key is exposed for the backup row");
   check(!rig.cover.seed_rolling_code(0), "seed of 0 is refused");
   check(rig.cover.seed_rolling_code(0x0100), "seed after setup() is accepted");
   check(rig.cover.peek_next_rolling_code() == 0x0100, "peek reports the seeded code");
@@ -426,8 +417,37 @@ static void test_seeded_rolling_code_is_transmitted() {
   rig.cover.open();
   g_millis += 1000;
   rig.hub.on_receive(remote_base::RemoteReceiveData(as_received(rig.tx.last_data.get_data())));
-  check(rig.detected.last_state.find("0x0100") != std::string::npos, "the next frame carries the seeded code");
+  check(rig.heard.back().rolling_code == 0x0100, "the next frame carries the seeded code");
   check(rig.cover.peek_next_rolling_code() == 0x0101, "the counter advances past the transmitted code");
+}
+
+/// A slot follows only the remotes linked to it: an empty list follows none
+/// (a neighbour's remote must not move the entity), and an empty slot neither
+/// transmits nor follows.
+static void test_slot_remote_list_and_enable() {
+  printf("Slot remote list and enable\n");
+
+  Rig rig;
+  rig.cover.clear_receive_remote_codes();
+  rig.receive(REMOTE_CODE, somfy::RtsCommand::Up);
+  check(!rig.cover.rx_active(), "an empty remote list follows no remote");
+  rig.cover.add_receive_remote_code(FOREIGN_CODE);
+  rig.receive(FOREIGN_CODE, somfy::RtsCommand::Down);
+  check(rig.cover.rx_active(), "a linked remote is followed");
+  rig.advance(TRAVEL_MS + 1000);
+
+  rig.cover.set_enabled(false);
+  rig.receive(FOREIGN_CODE, somfy::RtsCommand::Up);
+  check(!rig.cover.rx_active(), "a disabled cover follows nothing");
+  const uint16_t code_before = rig.cover.peek_next_rolling_code();
+  const auto frames_before = rig.tx.transmit_count;
+  rig.cover.open();
+  check(rig.tx.transmit_count == frames_before && rig.cover.peek_next_rolling_code() == code_before,
+        "a disabled cover transmits nothing and spends no code");
+  rig.cover.set_enabled(true);
+  rig.cover.send_prog();
+  check(rig.tx.transmit_count == frames_before + 1, "PROG transmits once enabled");
+  check(rig.cover.peek_next_rolling_code() == code_before + 1, "PROG spends one rolling code");
 }
 
 int main() {
@@ -454,6 +474,7 @@ int main() {
   test_ha_command_cancels_remote_animation();
   printf("\n");
   test_seeded_rolling_code_is_transmitted();
+  test_slot_remote_list_and_enable();
 
   printf("\n%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;

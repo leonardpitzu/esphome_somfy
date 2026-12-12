@@ -1,4 +1,4 @@
-# ESPHome compile-test for somfy RTS cover with the full RX path enabled.
+# ESPHome compile-test for the RTS slots with the RX path and a migrate: block.
 esphome:
   name: test-somfy-rx
 
@@ -12,7 +12,7 @@ esp32:
 logger:
   level: INFO
 
-# The web backup needs a network; this fixture covers its RTS path.
+# Slots are managed on the web page, which needs a network.
 wifi:
   ssid: test-network
   password: test-password
@@ -41,29 +41,22 @@ somfy:
     type: rts
     remote_transmitter: transmitter
     remote_receiver: receiver
-    web_backup: true
-
-text_sensor:
-  - platform: template
-    id: detected
-    name: "Detected Remote"
-
-button:
-  - platform: template
-    id: prog_button
-    name: "Prog Button"
-
-cover:
-  - platform: somfy
-    type: rts
-    name: "Test Cover RX"
-    open_duration: 40s
-    close_duration: 40s
-    storage_key: TestKey
-    remote_code: 0x123456
-    prog_button: prog_button
-    somfy_id: rts_hub
-    detected_remote: detected
-    allowed_remotes:
-      - 0xABCDEF
-      - 0x112233
+    slots: 6
+    migrate:
+      - slot: 0
+        label: "Test Cover RX"
+        remote_code: 0x123456
+        storage_key: TestKey
+        open_duration: 40s
+        close_duration: 40s
+        remotes:
+          - 0xABCDEF
+          - 0x112233
+      - slot: 3
+        label: "Second Cover"
+        remote_code: 0x123457
+        storage_namespace: other
+        storage_key: SecondKey
+        open_duration: 20s
+        close_duration: 22.5s
+        repeat_command_count: 6

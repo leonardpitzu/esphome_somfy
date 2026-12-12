@@ -1,4 +1,4 @@
-# Minimal ESPHome config to compile-test the Somfy io-homecontrol cover in 1W mode.
+# Minimal ESPHome config to compile-test the io-homecontrol slots (ESP-IDF).
 esphome:
   name: test-somfy-iohc-1w
 
@@ -8,6 +8,15 @@ esp32:
     type: esp-idf
 
 logger:
+
+wifi:
+  ssid: test-network
+  password: test-password
+
+web_server:
+  version: 3
+  js_url: /somfy/app.js
+  css_url: /somfy/style.css
 
 external_components:
   - source:
@@ -41,34 +50,4 @@ somfy:
   - id: iohc_hub
     type: iohc
     cc1101_id: cc1101_radio
-
-button:
-  - platform: template
-    id: prog_button
-    name: "Prog Button"
-  - platform: template
-    id: my_button
-    name: "MY Button"
-
-text_sensor:
-  - platform: template
-    id: detected_remote
-    name: "Detected Remote"
-
-cover:
-  - platform: somfy
-    type: iohc
-    name: "Test IOHC 1W Cover"
-    open_duration: 30s
-    close_duration: 30s
-    my_position: 42%
-    my_button: my_button
-    storage_key: Iohc1W
-    initial_rolling_code: 0x0020
-    repeat_command_count: 6
-    remote_code: 0x123456
-    prog_button: prog_button
-    somfy_id: iohc_hub
-    allowed_remotes:
-      - 0x654321
-    detected_remote: detected_remote
+    slots: 4

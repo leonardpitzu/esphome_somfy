@@ -24,7 +24,7 @@ web_server:
   port: 80
   log: false
   version: 3
-  js_url: "/somfy/app.js"      # served by the somfy hub with web_backup: true
+  js_url: "/somfy/app.js"      # served by the somfy hub when it has slots
   css_url: "/somfy/style.css"  # (replaces local: true; the two are exclusive)
 
 spi:
@@ -57,33 +57,6 @@ somfy:
   - id: iohc_radio
     type: iohc
     cc1101_id: cc1101_radio
-    web_backup: true            # web UI with CSV backup & restore
-
-button:
-  - platform: template
-    id: "program_living_room_blind"
-    name: "Prog Living Room Blind"
-    entity_category: config
-    disabled_by_default: true
-  - platform: template
-    id: my_living_room_blind
-    name: "Living Room Blind MY"
-
-cover:
-  - platform: somfy
-    type: iohc
-    id: living_room_blind
-    name: "Living Room Blind"
-    device_class: shutter
-    open_duration: 25s
-    close_duration: 25s
-    my_position: 50%
-    my_button: my_living_room_blind
-    storage_key: KeyLivBlind
-    initial_rolling_code: 1
-    remote_code: 0xAABBCC
-    prog_button: program_living_room_blind
-    somfy_id: iohc_radio
-    mode: 2w
-    target_node: 0xDEADBE
-    encryption_key: "YOUR_SYSTEM_KEY_HEX_32_CHARS_HERE"
+    slots: 8                    # covers made on the web page; each needs a reboot to reach HA
+    # 2W slots (protocol 2w, the system key and the motor's node id) are made
+    # on the page like 1W ones. 2W is not yet tested on hardware.

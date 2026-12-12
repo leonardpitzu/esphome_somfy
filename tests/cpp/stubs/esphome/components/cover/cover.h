@@ -40,8 +40,16 @@ class CoverTraits {
   bool is_assumed_state_{false};
 };
 
+class Cover;
+
 class CoverCall {
  public:
+  CoverCall() = default;
+  explicit CoverCall(Cover *parent) : parent_(parent) {}
+  CoverCall &set_command_open() { return this->set_position(1.0f); }
+  CoverCall &set_command_close() { return this->set_position(0.0f); }
+  /// Hands the call to the cover, as the real CoverCall::perform() does.
+  void perform();
   CoverCall &set_position(float position) {
     this->position_ = position;
     return *this;
@@ -55,12 +63,11 @@ class CoverCall {
   const optional<float> &get_position() const { return this->position_; }
 
  protected:
+  Cover *parent_{nullptr};
   optional<float> position_;
   optional<bool> toggle_;
   bool stop_{false};
 };
-
-class Cover;
 
 struct CoverRestoreState {
   float position;
@@ -75,6 +82,7 @@ class Cover {
   CoverOperation current_operation{COVER_OPERATION_IDLE};
 
   virtual CoverTraits get_traits() = 0;
+  CoverCall make_call() { return CoverCall(this); }
 
   /// Records every publish so a test can assert on what Home Assistant would see.
   void publish_state(bool save = true) {
@@ -94,9 +102,15 @@ class Cover {
   optional<CoverRestoreState> restore_value;
 
  protected:
+  friend class CoverCall;
   virtual void control(const CoverCall &call) = 0;
   optional<CoverRestoreState> restore_state_() { return this->restore_value; }
 };
+
+inline void CoverCall::perform() {
+  if (this->parent_ != nullptr)
+    this->parent_->control(*this);
+}
 
 inline void CoverRestoreState::apply(Cover *cover) {
   cover->position = this->position;

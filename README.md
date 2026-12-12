@@ -1,6 +1,10 @@
 # ESPSomfy
 
-This repository provides an **external ESPHome component** to control Somfy motorised covers (and future device types). It uses a **hub architecture** where radio hardware is configured once in a `somfy:` hub block, and individual devices reference it via `somfy_id`. This makes it easy to add multiple covers sharing a single radio, and to extend with new platforms (switches, lights, etc.) in the future.
+An **external ESPHome component** that turns an ESP32 with a CC1101 radio into a bridge for Somfy motorised
+covers. The YAML holds only the hardware: one `somfy:` hub per radio. The covers themselves are **slots**
+kept in NVS and set up on the node's own web page: create a virtual remote, pair it with the motor, link the
+physical remotes the cover should follow, edit or delete it. Each used slot becomes a cover entity in Home
+Assistant.
 
 Two protocols are supported:
 
@@ -8,20 +12,30 @@ Two protocols are supported:
 |------|----------|-----------|------------|----------|
 | `rts` | Somfy RTS | 433.42 MHz | OOK (Manchester) | Standard Somfy remotes/motors |
 | `iohc` 1W | io-homecontrol 1W | 868.95 MHz | 2-FSK, 38.4 kbaud | Newer Somfy motors (one-way control) |
-| `iohc` 2W | io-homecontrol 2W | 868.25/868.95/869.85 MHz | 2-FSK, 38.4 kbaud | Bidirectional with status feedback |
+| `iohc` 2W | io-homecontrol 2W | 868.25/868.95/869.85 MHz | 2-FSK, 38.4 kbaud | Bidirectional with status feedback (**untested on hardware**) |
+
+> [!IMPORTANT]
+> Breaking change: the YAML `platform: somfy` covers, their `prog_button`/`my_button`/`detected_remote`
+> entities and the `somfy_iohc_manager` component (with its Home Assistant actions and encrypted HA backup)
+> are gone. RTS covers move into slots with a one-time [`migrate:`](#moving-from-yaml-covers) block that
+> keeps their rolling codes and Home Assistant entities. The last release with YAML covers is the tag
+> `yaml-covers-final`.
 
 ## Architecture
 
 ```
-somfy:              ← Hub (owns radio hardware)
-  type: rts/iohc
+somfy:                  <- hub: owns the radio (YAML)
+  - type: rts | iohc
+    slots: 8            <- cover places, filled on the web page (NVS)
 
-cover:              ← Device (references hub)
-  platform: somfy
-  somfy_id: <hub>
+web page /              <- slots: virtual remote, counter, travel times, linked physical remotes
 ```
 
-The hub handles all radio TX/RX and protocol framing. Device classes (covers today, more in the future) handle device-specific logic (rolling codes, position tracking, pairing) and delegate radio operations to their hub.
+The hub does all radio TX/RX and protocol framing. Each slot holds one virtual remote: its id, rolling code
+counter (RTS and iohc 1W), key (iohc), travel times, MY position and up to 8 linked physical remotes. A slot
+drives the same time-based cover as before: commands from Home Assistant or the page are sent on the slot's
+own counter, and a press on a linked physical remote moves the position estimate. A slot follows **only**
+its linked remotes; a slot with none follows no remote.
 
 ## Required hardware
 
@@ -61,49 +75,50 @@ external_components:
   components: [somfy]
   refresh: 600s
 ```
-
 ---
 
-<details>
-<summary><h2>RTS configuration</h2></summary>
+## Configuration
 
-### Minimal (TX only)
+Every node with slots needs `web_server:` (the page is where slots are made) and serves its own small
+frontend; point `web_server` at it. This **replaces the stock ESPHome dashboard** on the node (no `local:`
+key, no logs/OTA cards; OTA still works from the ESPHome dashboard add-on).
 
 ```yaml
-remote_transmitter:
-  id: transmitter
-  pin: GPIO04
-  carrier_duty_percent: 100%
-
-somfy:
-  - id: rts_radio
-    type: rts
-    remote_transmitter: transmitter
-
-button:
-  - platform: template
-    id: program_livingroom_door
-    name: "Prog Living Room Door"
-    entity_category: config
-
-cover:
-  - platform: somfy
-    type: rts
-    id: livingroom_door
-    name: "Living Room Door"
-    device_class: shutter
-    open_duration: 40s
-    close_duration: 40s
-    storage_key: KeyLivingDoor
-    remote_code: 0x088331
-    prog_button: program_livingroom_door
-    somfy_id: rts_radio
+web_server:
+  port: 80
+  version: 3
+  js_url: "/somfy/app.js"      # served by the somfy hub
+  css_url: "/somfy/style.css"  # (a custom js_url and 'local: true' are mutually exclusive)
+  # auth:                      # advised on an untrusted network: the backup holds keys
+  #   username: admin
+  #   password: !secret web_password
 ```
 
-### With receiver (RX - sync with physical remotes)
+### RTS hub
 
 ```yaml
-remote_receiver:
+spi:
+  clk_pin: GPIO07
+  mosi_pin: GPIO09
+  miso_pin: GPIO08
+
+cc1101:
+  frequency: 433.42MHz
+  cs_pin: GPIO6
+
+remote_transmitter:
+  id: transmitter
+  non_blocking: true
+  pin: GPIO04
+  carrier_duty_percent: 100%
+  on_transmit:
+    then:
+      - cc1101.begin_tx
+  on_complete:
+    then:
+      - cc1101.begin_rx
+
+remote_receiver:               # optional: follow physical remotes
   id: receiver
   pin: GPIO03
 
@@ -112,50 +127,13 @@ somfy:
     type: rts
     remote_transmitter: transmitter
     remote_receiver: receiver
-
-text_sensor:
-  - platform: template
-    id: somfy_rx_last
-    name: "Detected Somfy Remote"
-
-cover:
-  - platform: somfy
-    type: rts
-    id: livingroom_door
-    name: "Living Room Door"
-    device_class: shutter
-    open_duration: 40s
-    close_duration: 40s
-    storage_key: KeyLivingDoor
-    remote_code: 0x088331
-    prog_button: program_livingroom_door
-    somfy_id: rts_radio
-    detected_remote: somfy_rx_last
-    allowed_remotes:
-      - 0x92FB39
+    slots: 8
 ```
 
-### Pairing (PROG)
+Without `remote_receiver` the covers still work, but they cannot follow physical remotes and the page
+cannot list remotes heard on the air.
 
-The ESPHome device acts like a new Somfy RTS remote identified by `remote_code`. Before it can control a motor, that motor must be paired:
-
-1. Put the motor into *programming mode* using an **already paired** physical remote (hold PROG ~2 s until the motor jogs).
-2. Within the programming window, press the **Prog …** button in Home Assistant.
-3. The motor jogs again to confirm pairing.
-
-### Detecting remote IDs
-
-1. Add a `text_sensor` (as above) and set `detected_remote` on the cover.
-2. Press a button on the physical remote.
-3. Read the decoded `0x......` ID from the text sensor.
-4. Add it to `allowed_remotes` and recompile.
-
-</details>
-
----
-
-<details>
-<summary><h2>iohc configuration (1W - one-way)</h2></summary>
+### iohc hub
 
 Uses the native `cc1101` component in packet mode.
 
@@ -185,59 +163,132 @@ cc1101:
   # Register value 7 selects the CC1101 maximum 24-byte preamble.
   num_preamble: 7
 
-button:
-  - platform: template
-    id: program_bedroom_blind
-    name: "Prog Bedroom Blind"
-    entity_category: config
-    disabled_by_default: true
-  - platform: template
-    id: my_bedroom_blind
-    name: "Bedroom Blind MY"
-
-text_sensor:
-  - platform: template
-    id: bedroom_blind_detected_remote
-    name: "Bedroom Blind Detected Remote"
-
 somfy:
   - id: iohc_radio
     type: iohc
     cc1101_id: cc1101_radio
-
-cover:
-  - platform: somfy
-    type: iohc
-    id: bedroom_blind
-    name: "Bedroom Blind"
-    device_class: shutter
-    open_duration: 30s
-    close_duration: 30s
-    # Estimated position of the motor's stored MY/favourite position.
-    my_position: 42%
-    my_button: my_bedroom_blind
-    storage_namespace: somfy
-    storage_key: KeyBedBlind
-    # Used only if KeyBedBlind is absent from NVS. Preserve/increase this when
-    # restoring an already-paired controller identity to replacement hardware.
-    initial_rolling_code: 1
-    repeat_command_count: 6
-    remote_code: 0xAABBCC
-    prog_button: program_bedroom_blind
-    somfy_id: iohc_radio
-    encryption_key: !secret bedroom_blind_iohc_key
-    detected_remote: bedroom_blind_detected_remote
-    allowed_remotes:
-      - 0x112233
+    slots: 8
 ```
 
-### Notes
+One node may carry both hubs (two radios); each gets its own slots and both show on the same page.
+
+### Hub options
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `type` | yes | `rts` or `iohc` |
+| `remote_transmitter` | RTS only | ESPHome `remote_transmitter` ID |
+| `remote_receiver` | no, RTS | ESPHome `remote_receiver` ID (follow physical remotes, list heard remotes) |
+| `cc1101_id` | iohc only | ESPHome `cc1101` component ID |
+| `slots` | no | Cover places, 0 to 32 (default 8). Each reserves one cover entity at compile time; `0` builds a radio-only hub with no page |
+| `migrate` | no, RTS | Temporary: YAML covers to move into slots on boot, see [Moving from YAML covers](#moving-from-yaml-covers) |
+
+---
+
+## The web page
+
+Open the node's address in a browser. Besides the live entities, the **Remotes** card lists every slot.
+
+- **New remote** on an empty slot: a label (the Home Assistant entity name), open and close times, the
+  repeat count and, optionally, the remote id (blank generates a free one) and the starting counter. For
+  iohc, pick 1W or 2W; a 1W slot gets a fresh random key, a 2W slot needs the system key and the motor's
+  node id.
+- **PROG** pairs the slot with a motor, like a new remote: put the motor in programming mode with an
+  already paired remote (hold its PROG button until the motor jogs), then press PROG on the page within
+  the window. The motor jogs again to confirm.
+- **Learning physical remotes**: press a button on the remote; it appears under *Heard* with its id and
+  command. Pick a slot and press **Link**. From then on a press on that remote moves the slot's position
+  estimate in Home Assistant. One remote may be linked to several slots (a group remote), and a slot takes
+  up to 8 remotes. Remove a link with the x on its chip.
+- **Edit** changes the label, times, repeat count, MY position (iohc) and the counter. Moving the counter
+  by hand resyncs a remote without pairing again; the motor ignores codes it has already seen, so move it
+  back only to undo a mistake.
+- **Delete** frees the slot. Its counter stays in NVS, so a slot made there later never replays old codes.
+- Open, Stop, Close (and MY for iohc) test a slot directly.
+
+Radio-side changes act at once. A new, renamed or deleted slot reaches Home Assistant only after a reboot:
+the page shows a banner with a **Reboot** button. A label equal to an existing entity name keeps that
+entity id and its saved position.
+
+---
+
+## Moving from YAML covers
+
+Nodes built with YAML RTS covers move them into slots once, without pairing again. Add a `migrate:` block
+to the RTS hub with one entry per old cover, flash, and check the page: every entry is reported as
+`migrated` (later boots say `already migrated`) and its counter is shown at the value the old cover left.
+
+```yaml
+somfy:
+  - id: rts_radio
+    type: rts
+    remote_transmitter: transmitter
+    remote_receiver: receiver
+    slots: 8
+    migrate:
+      - slot: 0
+        label: "Patio Door"   # the old cover's name: keeps its HA entity and position
+        remote_code: 0x123456       # the old remote_code
+        storage_key: KeyDoor        # the old storage_key (storage_namespace defaults to somfy)
+        open_duration: 40s
+        close_duration: 40s
+        repeat_command_count: 4     # optional, default 4
+        remotes: [0xABCDEF]         # the old allowed_remotes
+```
+
+- The slot points at the **existing** counter (`storage_namespace`/`storage_key`); nothing is copied and
+  the counter is never reset.
+- An entry whose counter key does not exist in NVS (a typo) is refused and nothing is written. So is an
+  entry for a slot that already holds a different remote.
+- Before flashing, download a backup from the old firmware's page if it has one. After checking every
+  cover and remote, take a fresh backup, delete the `migrate:` block and flash again. The block is
+  temporary and will be removed from the component.
+- An old cover with no `allowed_remotes` followed any remote; a slot follows only its linked ones. List
+  the remotes, or link them on the page afterwards.
+- The old `prog_button`/`detected_remote` entities disappear from Home Assistant; remove them there.
+
+---
+
+## Backup and restore
+
+The **Backup & restore** card downloads one CSV file and uploads it again.
+
+> [!WARNING]
+> The backup holds every iohc slot's **AES key in plain hex**. Treat the file as a secret; on a network you
+> don't trust, protect the web server with `auth:`, since anyone who reaches the page can download it.
+
+- The file starts with `# somfy backup v2`, then the header
+  `kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes`.
+  Each `kind` fills only its own columns:
+  - `slot`: one row per used slot: the counter's `key` and `namespace`, the remote `id` (hex), the next
+    rolling code as `counter`, then protocol, slot number, label, key and node id (iohc), times in ms, MY
+    position in hundredths of a percent, repeat count, the tilt fields and the linked remotes (hex,
+    space-separated).
+  - `rts` / `iohc`: a counter only (the first five columns), as written by the YAML-cover firmware. It
+    restores the counter of the slot that uses that `key`, `namespace` and `id`; other rows are skipped.
+- Restore **validates the whole file before it writes anything**. A malformed row refuses the file and
+  changes nothing.
+- A restore only moves counters **forward**: a counter already ahead in NVS is kept. To move one back, edit
+  the slot on the page.
+- Restoring a slot clones a remote: the restored node commands the same motors with the same key and
+  counter. Power off the node the backup came from; two nodes spending one counter lock each other out.
+- Reboot after a restore so Home Assistant sees the slots.
+- Backup and restore run on the node's main loop. If it doesn't take the request within 2 s, the node
+  answers 503 and changes nothing; try again.
+
+Routes: `GET /somfy/app.js`, `/somfy/style.css`, `/somfy/slots` (JSON), `/somfy/backup.csv`;
+`POST /somfy/slot` (page actions), `/somfy/reboot`, `/somfy/restore` (the file as the body, up to 16 KB).
+
+---
+
+<details>
+<summary><h2>iohc 1W notes</h2></summary>
 
 - 1W commands (open/close/stop/MY) are sent on **868.95 MHz**. Ordinary commands use the virtual controller's private AES key; the public transfer key is used only to install that key during pairing.
 - The component handles CRC-16 (Kermit) and AES-128 HMAC in software.
 - STOP and MY are intentionally distinct transmissions even though both use the authenticated `CMD_EXECUTE` main parameter `0xD200`. STOP sends that frame alone, which stops movement but does not recall MY when idle. A dedicated MY action sends that safe stop-only frame first, waits 500 ms for the motor to settle, and then reproduces the real remote's complete short-press sequence: `0xD200`, followed by `cmd=0x20` payloads `02 FF 01 43 02 0C 00 00` and `02 FF 01 43 02 05 FF 00`. Each logical frame has its own rolling code and MAC. MY therefore means “go to the stored favourite” whether the motor was moving or idle, without relying on Home Assistant's estimated state.
-- `my_position` only tells Home Assistant where to animate the 1W position estimate when MY recall begins; it is not used to choose the RF command.
-- `allowed_remotes` lets commands from already-paired physical remotes update the time-based Home Assistant estimate. An empty list accepts all decoded remote IDs; an explicit list is safer after discovery. `detected_remote` includes the received rolling sequence and an event number, so repeated presses of the same button remain separate Home Assistant history entries while RF copies from one burst are collapsed.
+- The slot's MY position only tells Home Assistant where to animate the 1W position estimate when MY recall begins; it is not used to choose the RF command.
+- Presses on linked physical remotes update the time-based Home Assistant estimate; RF copies from one burst are collapsed into one action.
 - On Venetian remotes, a wheel gesture can intentionally stop lift movement
   with a `D200` frame before sending its direction-bearing tilt event. The
   receiver correlates that pair into one tilt action for Home Assistant; a
@@ -246,7 +297,7 @@ cover:
   to an estimated effective step count. Home Assistant tilt transmission uses
   hardware-verified two-step compound gestures plus an exact one-step remainder
   instead of unsafe arbitrary-size synthetic rolls.
-- For bidirectional (2W) support, see the next section.
+- For bidirectional (2W) support, see the 2W section below.
 
 ### Receive-only raw capture (experimental)
 
@@ -279,141 +330,6 @@ diagnostic material.
 ---
 
 <details>
-<summary><h2>iohc GUI commissioning (multiple independent shutters)</h2></summary>
-
-`somfy_iohc_manager` turns one ESP32 + CC1101 into a reusable bridge with up
-to 20 independently controlled 1W shutter identities by default. Shutters are
-added from Home Assistant's UI; adding the second or later shutter does not
-require a YAML edit or another firmware build. Install one bridge per radio
-coverage zone and add each bridge separately to the HA integration.
-
-The manager deliberately creates a unique controller address, AES key, rolling
-code stream, physical-remote allow-list, opening time, closing time, and MY
-position for every shutter. It also maintains an AES-GCM encrypted controller
-backup after every transmitted rolling code.
-
-### ESPHome
-
-Enable custom API actions, add the manager component, create its two diagnostic
-text sensors, and configure a separate 16-byte backup-encryption key:
-
-```yaml
-api:
-  custom_services: true
-
-external_components:
-  source: github://leonardpitzu/esphome_somfy@master
-  components: [somfy, somfy_iohc_manager]
-
-text_sensor:
-  - platform: template
-    id: commissioning_status
-    name: "Commissioning Status"
-    entity_category: diagnostic
-  - platform: template
-    id: encrypted_controller_backup
-    name: "Encrypted Controller Backup"
-    entity_category: diagnostic
-
-somfy_iohc_manager:
-  id: shutter_manager
-  somfy_id: iohc_radio
-  status_sensor: commissioning_status
-  backup_sensor: encrypted_controller_backup
-  backup_key: !secret somfy_io_backup_key  # exactly 32 hex characters
-  max_shutters: 20
-```
-
-The `somfy:` hub, SPI bus, and packet-mode CC1101 block are the same as in the
-1W example above. See `tests/fixtures/test_iohc_manager.yaml` for a complete
-compilable example.
-
-An already-paired controller can be migrated into any chosen slot without any
-pairing RF by adding it under `imports:`. Preserve its existing
-`storage_namespace` and `storage_key`: the live NVS value remains authoritative
-and the YAML `initial_rolling_code` is used only if that NVS key is absent.
-
-The Home Assistant forms use one-based slot numbers **1-20**. Slot moves copy
-the controller address, AES key, remote allow-list, calibration and rolling-code
-storage reference without transmitting RF. The old slot is disabled and made
-durable before the destination is created, so an interrupted move cannot leave
-two transmit-capable copies of one controller identity.
-
-Two occupied managed slots can also be swapped directly, without a spare slot.
-Before either NVS slot is overwritten, the firmware commits a journal containing
-both complete original records and disables both runtime transmitters. Boot-time
-recovery can replay that journal after a power loss. The GUI exchanges the two
-slot numbers while keeping each shutter's Somfy device, name, area, calibration,
-encrypted backup, controller key and rolling-code stream with the same physical
-shutter. A swap emits no RF and never needs PROG.
-
-Physical group selections can use an additional receive-only controller
-identity. On the hardware-tested Situo 5, **All channels** sends one broadcast
-command from that group identity rather than one command for every motor. The
-manager stores up to 32 group aliases, each targeting up to 32 managed
-shutters. A shutter may belong to multiple aliases. Membership is stored by
-permanent controller node identity, so it follows shutters through slot moves
-and swaps.
-
-Group discovery accepts only a broadcast OPEN or CLOSE from the physical
-remote and stages it until Home Assistant confirms the complete target list.
-Adding, editing, or removing an alias sends no RF, never presses PROG, and does
-not consume a motor pairing slot. Independent bridge control still uses each
-shutter's own paired controller identity; aliases only synchronize received
-physical commands to all assigned state estimates. One received group command
-is published with its complete target-slot list, so Home Assistant updates
-every member without losing intermediate status to state coalescing.
-
-Simultaneous managed MY requests are serialized as complete transactions.
-Each shutter receives its uninterrupted STOP, extended execute, press, and
-release sequence; the next queued shutter starts after the release burst and a
-20 ms radio handoff gap. Duplicate pending MY targets are coalesced because MY
-is an idempotent destination. This queue currently covers managed MY requests;
-a general scheduler for movement, timed STOP, and Venetian transactions remains
-future work.
-
-The experimental multi-bridge manager extends that model without duplicating
-controller identities. Every bridge publishes normalized physical-remote
-observations, while Home Assistant deduplicates them and forwards only
-estimator updates to an owner that missed RF. A shutter may also use one
-stateless secondary transmitter for OPEN, CLOSE, and STOP: the secondary
-replays the primary's exact authenticated frame and rolling sequence from a
-short-lived, challenge-bound envelope, and never receives the controller key.
-Guarded cross-bridge ownership transfer archives and hard-disables the source
-before activating the same identity on the destination. See
-[`docs/iohc-multi-bridge.md`](docs/iohc-multi-bridge.md) for the protocol,
-failure rules, and two-radio validation checklist.
-
-### Home Assistant
-
-Install the companion
-[Somfy IO Shutter Manager](https://github.com/Jordi-14/homeassistant_somfy_io_manager)
-custom integration through HACS. It provides graphical pairing, import,
-calibration, slot moves, occupied-slot swaps, encrypted recovery, per-shutter
-devices, native MY controls, physical-group assignment, and physical-remote
-diagnostics.
-
-The physical PROG press cannot be automated: it is the motor's proof that an
-already-authorized controller approved the new identity. The wizard sends the
-new pairing frame exactly once after explicit confirmation. It persists the
-uncertain `pair_sent` state before emitting any pairing RF, so even a power loss
-at that boundary cannot trigger an automatic retry. If the second jog is
-uncertain, it preserves that identity and offers a resume path instead of
-blindly generating or retransmitting controllers.
-
-The firmware status contract is versioned. This manager emits API version `1`;
-compatible Home Assistant integration releases validate that version before
-using manager events.
-
-Do not run the same restored controller identity on two powered bridges. A
-rolling-code identity has one owner; switch the old bridge off before moving a
-backup to replacement hardware.
-
-</details>
-
----
-
-<details>
 <summary><h2>iohc configuration (2W - bidirectional)</h2></summary>
 
 2W mode enables authenticated bidirectional communication with io-homecontrol actuators. The controller sends a command, the actuator replies with a cryptographic challenge, and the controller responds to prove it holds the system key. This provides command acknowledgement and status feedback.
@@ -431,38 +347,10 @@ backup to replacement hardware.
 3. Controller computes AES-128-ECB response from IV (frame data + rolling checksum + challenge) and sends CMD 0x3D
 4. Actuator validates and executes; sends status (CMD 0xFE) back
 
-### Example configuration
+### Creating a 2W slot
 
-```yaml
-somfy:
-  - id: iohc_radio
-    type: iohc
-    cc1101_id: cc1101_radio
-
-cover:
-  - platform: somfy
-    type: iohc
-    id: living_room_blind
-    name: "Living Room Blind"
-    device_class: shutter
-    open_duration: 25s
-    close_duration: 25s
-    storage_key: KeyLivBlind
-    remote_code: 0xAABBCC
-    prog_button: program_living_room
-    somfy_id: iohc_radio
-    mode: 2w
-    target_node: 0xDEADBE
-    encryption_key: "YOUR_SYSTEM_KEY_HEX_32_CHARS_HERE"
-```
-
-### Additional cover options (2W)
-
-| Option | Required | Description |
-|--------|----------|-------------|
-| `mode` | no | `1w` (default) or `2w` |
-| `target_node` | 2W only | 3-byte hex address of the target actuator |
-| `encryption_key` | 2W only | System key (32-char hex AES-128 key) |
+On the page, make a new iohc remote with protocol **2W**, the system key (32 hex digits) and the actuator's
+node id (6 hex digits). The PROG action sends the 1W pairing sequence and is not meant for 2W slots.
 
 ### Notes
 
@@ -475,119 +363,20 @@ cover:
 
 ---
 
-## Web UI with backup & restore (web server only)
-
-Setting `web_backup: true` on one `somfy:` hub turns the node's web page into a **somfy control panel**: it
-shows the node's own entities live (covers with Open/Stop/Close and position/tilt sliders, buttons, sensors)
-and adds a **Backup & restore** card with a Download link and an Upload button. The component serves its own
-small frontend (`webserver/app.js` + `style.css`, embedded in the firmware); point `web_server` at it with
-`js_url`/`css_url`. This **replaces the stock ESPHome dashboard** on this node (no `local:` key, and the stock
-logs/OTA cards are gone; OTA still works from the ESPHome dashboard add-on). Manager actions (pairing, swap,
-transfer) stay Home Assistant actions.
-
-```yaml
-web_server:
-  port: 80
-  version: 3
-  js_url: "/somfy/app.js"      # the component serves these when web_backup is on
-  css_url: "/somfy/style.css"  # (a custom js_url and 'local: true' are mutually exclusive)
-  auth:                        # strongly advised: the backup holds controller keys
-    username: admin
-    password: !secret web_password
-
-somfy:
-  - id: iohc_hub
-    type: iohc
-    cc1101_id: cc1101_radio
-    web_backup: true           # one hub only; it covers every somfy cover on the node
-```
-
-> [!WARNING]
-> With `somfy_iohc_manager`, the backup holds every managed slot's **AES controller key in plain hex**.
-> Treat the file as a secret, and protect the web server with `auth:`, since anyone on the network who can
-> reach the page can download it.
-
-- **Download** saves one CSV file (`# somfy backup v2`, then the column header
-  `kind,key,namespace,id,counter,encryption_key,state,physical_remote,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,nodes`).
-  Each `kind` fills only its own columns and leaves the rest empty:
-  - `rts` / `iohc`: one row per YAML cover: its NVS `key` and `namespace`, the `remote_code` as `id`
-    (hex) and the next rolling code as `counter` (decimal; empty if the store can't be read).
-  - `slot`: one row per active or archived manager slot (`slot00`..`slot31`): node id, next rolling
-    code, key, state, physical remote, travel times in ms, MY position in hundredths of a percent, repeat
-    count, and for venetian slots the tilt steps, tilt inversion and MY tilt step.
-  - `alias`: one row per physical-remote alias: the remote in `id`, its node ids in `nodes` (hex,
-    space-separated).
-- You can hand-edit it (a text editor or a spreadsheet) and re-upload it to **resync a rolling code without
-  re-pairing**. A counter may be set lower than the stored one; the motor ignores codes it has already seen,
-  so only do that to undo a mistake.
-- Restore **validates the whole file before it writes anything**: a malformed row, a slot that holds a
-  different controller on this node, or a node id already used by another slot refuses the whole file and
-  changes nothing. Free the slot first (remove or move it), then upload again. Download (409) and restore (422)
-  are refused while pairing, an alias discovery, a slot move, a swap or a transfer is in progress.
-- `rts`/`iohc` rows for covers this node doesn't have, or whose `remote_code` differs, are skipped and
-  logged. `slot` and `alias` rows are skipped on a node without the manager.
-- Restoring a slot **clones a controller identity**: the restored node commands the same motors with the
-  same key and rolling codes. Power off the bridge the backup came from first; two bridges spending one
-  rolling code stream lock each other out.
-- Backup and restore run on the node's main loop, never alongside a press spending a code. If the loop
-  doesn't take the request within 2 s, the node answers 503 and changes nothing; just try again.
-- The encrypted controller backup the manager publishes to Home Assistant (`backup_sensor`) is unchanged.
-
-The routes the component serves (all under `web_backup: true`): `GET /somfy/app.js`, `GET /somfy/style.css`,
-`GET /somfy/backup.csv` (download) and `POST /somfy/restore` (the file as the request body, up to 16 KB).
-
----
-
-## Common options
-
-### Hub (`somfy:`)
-
-| Option | Required | Description |
-|--------|----------|-------------|
-| `type` | yes | `rts` or `iohc` |
-| `remote_transmitter` | RTS only | ESPHome `remote_transmitter` ID |
-| `remote_receiver` | no | ESPHome `remote_receiver` ID (enables RX decode) |
-| `cc1101_id` | iohc only | ESPHome `cc1101` component ID |
-| `web_backup` | no | `true` serves the somfy web UI with CSV backup & restore; needs `web_server:`, one hub per node (see [Web UI with backup & restore](#web-ui-with-backup--restore-web-server-only)) |
-
-### Cover (`platform: somfy`)
-
-| Option | Required | Description |
-|--------|----------|-------------|
-| `type` | yes | `rts` or `iohc` |
-| `somfy_id` | yes | Reference to the `somfy:` hub |
-| `open_duration` | yes | Time for a full open travel |
-| `close_duration` | yes | Time for a full close travel |
-| `my_position` | no, iohc | Estimated 0-100% position of the motor's stored MY/favourite position |
-| `my_button` | no, iohc | Template button that safely stops, then recalls native MY; requires `my_position` for UI estimation |
-| `storage_namespace` | no | NVS namespace for rolling-code persistence; defaults to `somfy` (max 15 chars) |
-| `storage_key` | yes | NVS key for rolling code persistence (max 15 chars) |
-| `initial_rolling_code` | no | Initial code used only when the NVS key is missing; defaults to `1` |
-| `remote_code` | yes | Hex address of this virtual remote |
-| `prog_button` | yes | Button entity to trigger PROG pairing |
-| `repeat_command_count` | no | Ordinary RF command repeat count; defaults to `4` (the tested distant IOHC link uses `6`) |
-| `detected_remote` | no | Text sensor showing the physical remote ID, decoded action, raw parameter, rolling sequence, and event number |
-| `allowed_remotes` | no | Physical remote IDs allowed to update the time-based position estimate |
-| `encryption_key` | no | Custom AES key hex string (iohc 1W: defaults to transfer key; iohc 2W: system key, required) |
-| `mode` | no | iohc only: `1w` (default) or `2w` |
-| `target_node` | 2W only | 3-byte hex address of target actuator |
-
 ## Adding shutters safely
 
-Each independently controlled shutter needs its own cover block and calibration. Record all of the following next to that block:
-
-- a stable `id` and entity `name`;
-- measured `open_duration` and `close_duration`;
-- measured `my_position` and a dedicated `my_button` when the motor has a MY favourite;
-- a unique virtual-controller `remote_code` and private `encryption_key`;
-- a unique `storage_namespace`/`storage_key` pair and the next known unused `initial_rolling_code`;
-- the physical remote ID(s) in `allowed_remotes` for state synchronisation.
-
-Never reuse a `remote_code` or NVS storage key between independent cover entities. One controller identity may intentionally be paired with several shutters, but its broadcast commands will move all of them together; model that as one group cover rather than duplicate entities.
-
-To calibrate a shutter, first drive it fully closed. Time one uninterrupted trip to fully open, then time one uninterrupted trip back to fully closed, and add a small allowance (typically a few tenths of a second) so the estimate reaches the end stop. From a known end stop, recall MY and calculate its percentage from elapsed travel divided by the corresponding full-travel time. Verify 25%, 50%, 75%, MY, physical-remote sync, reboot persistence, and both end stops before relying on automations.
-
-The position is dead reckoning, not motor feedback, in 1W mode. End-stop runs correct accumulated error. A factory erase, renamed NVS key, changed controller ID/key, or accidental PROG operation can lose or consume a scarce pairing slot; back up those values before flashing or replacing hardware.
+- Give each independently controlled shutter its own slot. The page refuses a remote id, counter or label
+  already used by another slot. One virtual remote may be paired with several motors on purpose, but then
+  they always move together: model that as one slot, not several.
+- To calibrate a shutter, first drive it fully closed. Time one uninterrupted trip to fully open, then one
+  back to fully closed, and add a small allowance (a few tenths of a second) so the estimate reaches the end
+  stop. From a known end stop, recall MY and work out its percentage from the elapsed travel divided by the
+  full-travel time. Verify 25%, 50%, 75%, MY, physical-remote sync, reboot persistence and both end stops
+  before relying on automations.
+- The position is dead reckoning, not motor feedback (RTS and iohc 1W). End-stop runs correct the
+  accumulated error.
+- A factory erase of the ESP32, a lost counter or an accidental PROG can cost a motor pairing slot: take a
+  backup after every change on the page and before replacing hardware.
 
 ## Development
 
@@ -598,8 +387,8 @@ The position is dead reckoning, not motor feedback, in 1W mode. End-stop runs co
 pip install -r requirements.txt -r requirements_test.txt
 ruff check .
 pytest tests/                                             # component Python, ESPHome mocked
-bash tests/cpp/run.sh                                     # host-side C++ suites
-esphome compile tests/fixtures/test_rts_rx.yaml           # firmware build (also test_rts_tx_only, test_iohc_*)
+bash tests/cpp/run.sh                                     # host-side C++ suites (slot store, RTS bank, covers)
+esphome compile tests/fixtures/test_rts_rx.yaml           # firmware build (also test_rts_tx_only, test_iohc_1w, test_rts_iohc_arduino)
 ```
 
 ## Credits

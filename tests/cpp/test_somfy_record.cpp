@@ -1,15 +1,16 @@
-// Host-side tests for the v2 CSV backup codec (somfy_record.h).
+// Host-side tests for the slot record and the v2 CSV backup codec
+// (somfy_record.h).
 //
-// A restore writes rolling codes and controller identities to flash; a counter
-// that goes wrong locks a motor out until it is re-paired. So a malformed or
-// half-understood file must be refused whole, and everything the node exports
-// must parse back to the same values.
+// A record names the rolling-code counter a shade answers to and the remotes
+// it follows; a restore writes them to flash. A record that decodes wrongly or
+// a half-understood file can lock a motor out until it is re-paired, so every
+// export must parse back to the same values and anything malformed is refused.
 //   c++ -std=c++17 test_somfy_record.cpp ../../components/somfy/somfy_record.cpp
 
 #include "../../components/somfy/somfy_record.h"
 
+#include <algorithm>
 #include <cstdio>
-#include <cstring>
 #include <string>
 
 using namespace esphome::somfy;
@@ -31,186 +32,254 @@ constexpr uint8_t SAMPLE_KEY[IOHC_KEY_BYTES] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x
                                                 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
 constexpr const char *SAMPLE_KEY_HEX = "00112233445566778899AABBCCDDEEFF";
 
-CounterRow rts_row() {
-  CounterRow r;
-  r.kind = CounterKind::RTS;
-  r.key = "living";
-  r.ns = "somfy";
-  r.remote_code = 0x123456;
-  r.has_counter = true;
-  r.counter = 42;
+SlotRecord rts_record() {
+  SlotRecord r;
+  r.protocol = SlotProtocol::RTS;
+  r.remote_id = 0x0A1B2C;
+  r.label = "Patio Window";
+  r.counter_ns = "somfy";
+  r.counter_key = "KeyExample";
+  r.open_ms = 27000;
+  r.close_ms = 26000;
+  r.repeat_count = 4;
+  r.remotes = {0x111111, 0x222222};
   return r;
 }
 
-SlotRow flat_slot() {
-  SlotRow s;
-  s.slot = 3;
-  s.node_id = 0xABCDEF;
-  std::memcpy(s.encryption_key, SAMPLE_KEY, sizeof(SAMPLE_KEY));
-  s.state = SlotState::ACTIVE;
-  s.physical_remote = 0x00A1B2;
-  s.open_ms = 21000;
-  s.close_ms = 19500;
-  s.my_position_bp = 5000;
-  s.repeat_count = 4;
-  s.counter = 700;
-  return s;
+SlotRecord iohc_record() {
+  SlotRecord r = rts_record();
+  r.protocol = SlotProtocol::IOHC_1W;
+  r.label = "Example";
+  std::copy(std::begin(SAMPLE_KEY), std::end(SAMPLE_KEY), std::begin(r.key));
+  r.has_my_position = true;
+  r.my_position_bp = 4200;
+  r.venetian = true;
+  r.tilt_steps = 10;
+  r.tilt_inverted = true;
+  r.my_tilt_step = 3;
+  return r;
 }
 
-SlotRow venetian_slot() {
-  SlotRow s = flat_slot();
-  s.slot = 4;
-  s.node_id = 0x000102;
-  s.state = SlotState::ARCHIVED;
-  s.physical_remote = 0;
-  s.venetian = true;
-  s.tilt_steps = 12;
-  s.tilt_inverted = true;
-  s.my_tilt_step = 7;
-  return s;
+bool same(const SlotRecord &a, const SlotRecord &b) {
+  return a.protocol == b.protocol && a.remote_id == b.remote_id && a.label == b.label &&
+         a.counter_ns == b.counter_ns && a.counter_key == b.counter_key && a.open_ms == b.open_ms &&
+         a.close_ms == b.close_ms && a.has_my_position == b.has_my_position &&
+         (!a.has_my_position || a.my_position_bp == b.my_position_bp) && a.repeat_count == b.repeat_count &&
+         a.venetian == b.venetian && (!a.venetian || (a.tilt_steps == b.tilt_steps &&
+                                                      a.tilt_inverted == b.tilt_inverted &&
+                                                      a.my_tilt_step == b.my_tilt_step)) &&
+         std::equal(std::begin(a.key), std::end(a.key), std::begin(b.key)) && a.target_node == b.target_node &&
+         a.remotes == b.remotes;
 }
 
-bool same(const SlotRow &a, const SlotRow &b) {
-  return a.slot == b.slot && a.node_id == b.node_id &&
-         std::memcmp(a.encryption_key, b.encryption_key, IOHC_KEY_BYTES) == 0 && a.state == b.state &&
-         a.physical_remote == b.physical_remote && a.open_ms == b.open_ms && a.close_ms == b.close_ms &&
-         a.my_position_bp == b.my_position_bp && a.repeat_count == b.repeat_count && a.venetian == b.venetian &&
-         a.tilt_steps == b.tilt_steps && a.tilt_inverted == b.tilt_inverted && a.my_tilt_step == b.my_tilt_step &&
-         a.counter == b.counter;
+bool decodes(const SlotRecord &rec) {
+  const std::vector<uint8_t> blob = slot_record_encode(rec);
+  SlotRecord back;
+  return slot_record_decode(blob.data(), blob.size(), back) && same(rec, back);
 }
 
-bool parses(const std::string &body, BackupFile &out) {
+bool parses(const std::string &body, BackupFile &file) {
   std::string error;
-  return somfy_backup_parse(body, out, error);
+  const bool ok = somfy_backup_parse(body, file, error);
+  if (!ok)
+    std::printf("        (%s)\n", error.c_str());
+  return ok;
 }
 
-/// The file must be refused, and the error must name the offending line.
-void refused(const std::string &body, const char *line, const std::string &name) {
-  BackupFile out;
+bool refused(const std::string &body) {
+  BackupFile file;
   std::string error;
-  const bool ok = somfy_backup_parse(body, out, error);
-  check(!ok && error.find(line) != std::string::npos && out.counters.empty() && out.slots.empty(),
-        name + (ok ? "" : " [" + error + "]"));
+  return !somfy_backup_parse(body, file, error) && !error.empty() && file.slots.empty() && file.counters.empty();
 }
 
-std::string with_header(const std::string &rows) { return std::string(SOMFY_BACKUP_HEADER) + rows; }
-
-void test_roundtrip() {
-  std::printf("-- export parses back unchanged --\n");
-  CounterRow iohc = rts_row();
-  iohc.kind = CounterKind::IOHC;
-  iohc.key = "r00";
-  iohc.ns = "somfy_io";
-  iohc.has_counter = false;
-  AliasRow alias{0x00C0DE, {0xABCDEF, 0x000102}};
-
-  const std::string body = with_header(somfy_counter_line(rts_row()) + somfy_counter_line(iohc) +
-                                       somfy_slot_line(flat_slot()) + somfy_slot_line(venetian_slot()) +
-                                       somfy_alias_line(5, alias));
-  BackupFile f;
-  check(parses(body, f), "the exported file parses");
-  check(f.counters.size() == 2 && f.slots.size() == 2 && f.aliases.size() == 1, "every row comes back");
-  if (f.counters.size() == 2) {
-    const CounterRow &r = f.counters[0];
-    check(r.kind == CounterKind::RTS && r.key == "living" && r.ns == "somfy" && r.remote_code == 0x123456 &&
-              r.has_counter && r.counter == 42,
-          "rts row keeps every field");
-    check(f.counters[1].kind == CounterKind::IOHC && !f.counters[1].has_counter,
-          "an unreadable counter stays unreadable (empty cell)");
-  }
-  if (f.slots.size() == 2) {
-    check(same(f.slots[0], flat_slot()), "flat slot keeps every field");
-    check(same(f.slots[1], venetian_slot()), "venetian slot keeps every field");
-  }
-  if (f.aliases.size() == 1)
-    check(f.aliases[0].remote_code == 0x00C0DE && f.aliases[0].node_ids == alias.node_ids,
-          "alias keeps its remote and node order");
-
-  check(somfy_slot_line(flat_slot()).find(SAMPLE_KEY_HEX) != std::string::npos, "key is exported as 32 hex digits");
-  check(somfy_slot_line(flat_slot()).find(",,,,") != std::string::npos, "a flat slot leaves the tilt cells empty");
-  SlotRow no_counter = flat_slot();
-  no_counter.counter = 0;
-  BackupFile g;
-  check(!parses(with_header(somfy_slot_line(no_counter)), g), "an exported slot without a counter is refused");
+std::string slot_line(const SlotRecord &rec, uint8_t slot = 0, uint16_t counter = 77) {
+  BackupSlotRow row;
+  row.slot = slot;
+  row.counter = counter;
+  row.rec = rec;
+  return somfy_backup_line(row);
 }
 
-void test_tolerance() {
-  std::printf("-- spreadsheet round trips --\n");
-  BackupFile f;
-  check(parses("", f) && f.counters.empty(), "an empty file has no rows");
-  check(parses("# comment\n\n  \nkind,key\nrts,a,somfy,1,1\n", f) && f.counters.size() == 1,
-        "comments, blank lines and the header row are skipped");
-  check(parses("rts,a,somfy,1,1\r\n", f) && f.counters.size() == 1, "CRLF line ends");
-  check(parses("\"rts\",\"a\",\"somfy\",\"0000AB\",\"7\"\n", f) && f.counters.size() == 1 &&
-            f.counters[0].remote_code == 0xAB,
-        "quoted cells");
-  check(parses("rts,a,somfy,1,1,,,,,,,,,,,,,,,\n", f) && f.counters.size() == 1, "padded with empty cells");
-  check(parses("rts,a,somfy,1\n", f) && f.counters.size() == 1 && !f.counters[0].has_counter,
-        "short row: missing cells are empty");
-  check(parses("slot,slot03,somfy_mgr,abcdef,700,00112233445566778899aabbccddeeff,active,,1,1,0,1,0\n", f) &&
-            f.slots.size() == 1 && f.slots[0].encryption_key[15] == 0xFF,
-        "lower-case hex");
+void test_record_rules() {
+  std::printf("record rules\n");
+  check(slot_record_check(rts_record()).empty(), "a plain RTS record is valid");
+  check(slot_record_check(iohc_record()).empty(), "a venetian 1W record is valid");
+  SlotRecord r = rts_record();
+  r.remote_id = 0;
+  check(!slot_record_check(r).empty(), "remote id 0 refused");
+  r = rts_record();
+  r.remote_id = 0x1000000;
+  check(!slot_record_check(r).empty(), "a 25-bit remote id refused");
+  r = iohc_record();
+  r.remote_id = IOHC_BROADCAST_ID;
+  check(!slot_record_check(r).empty(), "the io-homecontrol broadcast id refused");
+  r = rts_record();
+  r.label = "";
+  check(!slot_record_check(r).empty(), "empty label refused");
+  r.label = "A,B";
+  check(!slot_record_check(r).empty(), "label with a comma refused (CSV)");
+  r.label = "Quote\"d";
+  check(!slot_record_check(r).empty(), "label with a quote refused");
+  r.label = std::string(SLOT_LABEL_MAX + 1, 'x');
+  check(!slot_record_check(r).empty(), "label over the limit refused");
+  r.label = "K\xC3\xBC" "che";
+  check(slot_record_check(r).empty(), "UTF-8 label accepted");
+  r = rts_record();
+  r.counter_key = "this key is too long";
+  check(!slot_record_check(r).empty(), "counter key over 15 chars refused");
+  r.counter_key = "has space";
+  check(!slot_record_check(r).empty(), "counter key with a space refused");
+  r = rts_record();
+  r.open_ms = 999;
+  check(!slot_record_check(r).empty(), "travel under 1 s refused");
+  r = rts_record();
+  r.repeat_count = REPEAT_COUNT_MAX + 1;
+  check(!slot_record_check(r).empty(), "repeat count over the cap refused");
+  r = rts_record();
+  r.venetian = true;
+  check(!slot_record_check(r).empty(), "tilt on RTS refused");
+  r = rts_record();
+  r.key[3] = 1;
+  check(!slot_record_check(r).empty(), "a key on RTS refused");
+  r = iohc_record();
+  std::fill(std::begin(r.key), std::end(r.key), 0);
+  check(!slot_record_check(r).empty(), "1W without a key refused");
+  r = iohc_record();
+  r.protocol = SlotProtocol::IOHC_2W;
+  check(!slot_record_check(r).empty(), "2W without a target node refused");
+  r.target_node = 0x0C0FFE;
+  check(slot_record_check(r).empty(), "2W with a target node accepted");
+  r = rts_record();
+  r.remotes = {0x222222, 0x111111};
+  check(!slot_record_check(r).empty(), "unsorted remotes refused");
+  r.remotes = {r.remote_id};
+  check(!slot_record_check(r).empty(), "own id as a followed remote refused");
+}
+
+void test_remotes() {
+  std::printf("link and unlink\n");
+  SlotRecord r = rts_record();
+  check(slot_add_remote(r, 0x150000).empty() && r.remotes[1] == 0x150000, "inserted in order");
+  check(!slot_add_remote(r, 0x150000).empty(), "duplicate refused");
+  check(!slot_add_remote(r, r.remote_id).empty(), "own id refused");
+  for (uint32_t id = 0x300000; r.remotes.size() < SLOT_MAX_REMOTES; id++)
+    slot_add_remote(r, id);
+  check(!slot_add_remote(r, 0x400000).empty(), "ninth remote refused");
+  check(slot_remove_remote(r, 0x150000).empty() && r.remotes.size() == SLOT_MAX_REMOTES - 1, "removed");
+  check(!slot_remove_remote(r, 0x150000).empty(), "removing a missing remote reports it");
+  r.remotes.clear();
+  check(slot_record_check(r).empty(), "no remotes is valid (follows none)");
+}
+
+void test_blob() {
+  std::printf("NVS blob\n");
+  check(decodes(rts_record()), "RTS record round-trips");
+  check(decodes(iohc_record()), "venetian 1W record round-trips");
+  SlotRecord two = iohc_record();
+  two.protocol = SlotProtocol::IOHC_2W;
+  two.target_node = 0xABCDEF;
+  check(decodes(two), "2W record round-trips");
+  std::vector<uint8_t> blob = slot_record_encode(rts_record());
+  SlotRecord out;
+  std::vector<uint8_t> bad = blob;
+  bad[10] ^= 0x01;
+  check(!slot_record_decode(bad.data(), bad.size(), out), "flipped bit fails the checksum");
+  check(!slot_record_decode(blob.data(), blob.size() - 1, out), "truncated blob refused");
+  bad = blob;
+  bad[0] = 'X';
+  check(!slot_record_decode(bad.data(), bad.size(), out), "wrong magic refused");
+  bad = blob;
+  bad[4] = 2;
+  check(!slot_record_decode(bad.data(), bad.size(), out), "unknown version refused");
+  check(!slot_record_decode(nullptr, 0, out), "null refused");
+}
+
+void test_hex() {
+  std::printf("hex fields\n");
+  uint32_t v = 0;
+  check(slot_parse_hex24("0x012345", v) && v == 0x012345, "0x prefix accepted");
+  check(slot_parse_hex24("a1b2c3", v) && v == 0xA1B2C3, "lower case accepted");
+  check(!slot_parse_hex24("1000000", v), "seven digits refused");
+  check(!slot_parse_hex24("000000", v), "zero refused");
+  check(!slot_parse_hex24("12 34", v) && !slot_parse_hex24("-1", v) && !slot_parse_hex24("", v), "junk refused");
+  check(slot_hex24(0x12345) == "012345", "ids written with six digits");
+  uint8_t key[IOHC_KEY_BYTES];
+  check(slot_parse_key(SAMPLE_KEY_HEX, key) && slot_key_hex(key) == SAMPLE_KEY_HEX, "key round-trips");
+  check(!slot_parse_key("00112233445566778899AABBCCDDEEF", key), "31 digits refused");
+  check(!slot_parse_key("00112233445566778899AABBCCDDEEFG", key), "non-hex refused");
+}
+
+void test_backup_round_trip() {
+  std::printf("backup round trip\n");
+  SlotRecord two = iohc_record();
+  two.protocol = SlotProtocol::IOHC_2W;
+  two.target_node = 0x0C0FFE;
+  two.label = "Two";
+  two.remote_id = 0x0D0D0D;
+  two.counter_key = "ic01";
+  const std::string body = somfy_backup_header() + slot_line(rts_record(), 3, 1234) + slot_line(iohc_record(), 0) +
+                           slot_line(two, 1, 0);
+  BackupFile file;
+  check(parses(body, file) && file.slots.size() == 3, "three slots parse");
+  check(file.slots[0].slot == 3 && file.slots[0].counter == 1234 && same(file.slots[0].rec, rts_record()),
+        "RTS slot back identical");
+  check(same(file.slots[1].rec, iohc_record()), "1W slot back identical, key included");
+  check(file.slots[2].counter == 0 && same(file.slots[2].rec, two), "2W slot back, empty counter is 0");
+  check(body.find("# somfy backup v2\n") == 0, "header keeps the v2 label");
+}
+
+void test_legacy_rows() {
+  std::printf("rows from the YAML-cover era\n");
+  BackupFile file;
+  const std::string old =
+      "# somfy backup v2\n"
+      "kind,key,namespace,id,counter,encryption_key,state,physical_remote,open_ms,close_ms,"
+      "my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,nodes\n"
+      "rts,KeyExample,somfy,0A1B2C,1234,,,,,,,,,,,,\r\n"
+      "iohc,KeyOther,somfy,0D0E0F,12\n";
+  check(parses(old, file) && file.counters.size() == 2, "old rts and iohc counter rows parse");
+  check(!file.counters[0].iohc && file.counters[0].ns == "somfy" && file.counters[0].key == "KeyExample" &&
+            file.counters[0].remote_id == 0x0A1B2C && file.counters[0].counter == 1234,
+        "counter row values");
+  check(file.counters[1].iohc, "iohc row flagged");
+  check(refused("rts,KeyExample,somfy,0A1B2C,1234,x\n"), "counter row with extra cell refused");
+  check(refused("slot,slot00,somfy_mgr,0A1B2C,5," + std::string(SAMPLE_KEY_HEX) + ",active,,30000,30000,5000,4,0\n"),
+        "old manager slot row refused");
+  check(refused("alias,alias00,somfy_mgr,0A1B2C,,,,,,,,,,,,,0D0E0F\n"), "old alias row refused");
 }
 
 void test_refusals() {
-  std::printf("-- refused whole, with the line --\n");
-  const std::string good = "rts,a,somfy,1,1\n";
-  refused(good + "blind,a,somfy,1,1\n", "line 2", "unknown kind");
-  refused(good + "rts,a,somfy,1,1,x\n", "line 2", "a cell in a column the kind does not use");
-  refused("rts,a,somfy,1,1,,,,,,,,,,,,,x\n", "line 1", "more than 17 columns");
-  refused("rts,,somfy,1,1\n", "line 1", "empty key");
-  refused("rts,a,namespace_too_long,1,1\n", "line 1", "namespace over 15 characters");
-  refused("rts,a,somfy,0,1\n", "line 1", "remote code 0");
-  refused("rts,a,somfy,1000000,1\n", "line 1", "remote code over 24 bits");
-  refused("rts,a,somfy,1,0\n", "line 1", "counter 0");
-  refused("rts,a,somfy,1,65536\n", "line 1", "counter over 16 bits");
-  refused("rts,a,somfy,1,-1\n", "line 1", "negative counter");
-  refused("rts,a,somfy,1,+5\n", "line 1", "counter with a sign");
-  refused(good + good, "line 2", "same namespace and key twice");
-
-  const std::string slot = "slot,slot03,somfy_mgr,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,0,1,";
-  BackupFile f;
-  check(parses(slot + "0\n", f), "reference slot row parses");
-  refused(slot + "0\n" + slot + "0\n", "line 2", "same slot twice");
-  refused("slot,slot32,somfy_mgr,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,0,1,0\n", "line 1",
-          "slot index out of range");
-  refused("slot,slot03,somfy,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,0,1,0\n", "line 1",
-          "slot outside the manager namespace");
-  refused("slot,slot03,somfy_mgr,ABCDEF,," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,0,1,0\n", "line 1",
-          "slot without a counter");
-  refused("slot,slot03,somfy_mgr,ABCDEF,700,0011,active,,100,100,0,1,0\n", "line 1", "short key");
-  refused("slot,slot03,somfy_mgr,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",paired,,100,100,0,1,0\n", "line 1",
-          "unknown state");
-  refused("slot,slot03,somfy_mgr,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,10001,1,0\n",
-          "line 1", "MY position over 100 %");
-  refused("slot,slot03,somfy_mgr,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,0,0,0\n", "line 1",
-          "repeat count 0");
-  refused(slot + "0,12,0,0\n", "line 1", "tilt cells on a flat slot");
-  refused(slot + "1\n", "line 1", "venetian without tilt steps");
-  refused(slot + "1,0,0,0\n", "line 1", "tilt steps 0");
-  refused(slot + "1,255,0,0\n", "line 1", "tilt steps over 254");
-  refused(slot + "1,12,0,13\n", "line 1", "MY tilt beyond the steps");
-  refused(slot + "1,12,2,0\n", "line 1", "tilt inverted not 0/1");
-  check(parses(slot + "1,12,1,12\n", f) && f.slots.size() == 1 && f.slots[0].my_tilt_step == 12,
-        "MY tilt at the last step");
-  refused(slot + "0\n" + "slot,slot04,somfy_mgr,ABCDEF,700," + std::string(SAMPLE_KEY_HEX) + ",active,,100,100,0,1,0\n",
-          "line 2", "one node id in two slots");
-
-  const std::string alias = "alias,alias00,somfy_mgr,C0DE,,,,,,,,,,,,,";
-  check(parses(alias + "ABCDEF 000102\n", f) && f.aliases.size() == 1, "reference alias row parses");
-  refused(alias + "\n", "line 1", "alias without nodes");
-  refused(alias + "ABCDEF ABCDEF\n", "line 1", "alias naming a node twice");
-  refused(alias + "ABCDEF\n" + "alias,alias01,somfy_mgr,C0DE,,,,,,,,,,,,,000102\n", "line 2",
-          "two aliases for one remote");
-  refused("alias,alias00,somfy_mgr,C0DE,1,,,,,,,,,,,,ABCDEF\n", "line 1", "alias with a counter");
+  std::printf("refusals\n");
+  const std::string good = slot_line(rts_record());
+  BackupFile file;
+  check(parses(good, file), "baseline parses");
+  check(refused(good + slot_line(rts_record())), "same slot twice refused");
+  std::string s = good;
+  s.replace(s.find(",rts,"), 5, ",zz,");
+  check(refused(s), "unknown protocol refused");
+  check(refused("bogus,a,b\n"), "unknown kind refused");
+  check(refused(good + "slot,KeyExample,somfy,0A1B2C,0,rts,1,X,,,30000,30000,,4,0,,,,\n"), "counter 0 refused");
+  check(refused("slot,KeyExample,somfy,0A1B2C,5,rts,1,X,,,30000,30000,,4,0,3,,,\n"), "tilt cell on non-venetian");
+  check(refused("slot,KeyExample,somfy,0A1B2C,5,rts,1,X,,,30000,30000,,4,0,,,,111111 111111\n"),
+        "duplicate remote refused");
+  check(refused("slot,KeyExample,somfy,0A1B2C,5,1w,1,X,,,30000,30000,,4,0,,,,\n"), "1W without key refused");
+  check(refused("slot,KeyExample,somfy,0A1B2C,5,rts,40,X,,,30000,30000,,4,0,,,,\n"), "slot index out of range");
+  check(refused(good + good.substr(0, good.size() - 1) + ",,,x\n"), "too many columns refused");
+  BackupFile padded;
+  check(parses("\"slot\",KeyExample,somfy,0A1B2C,5,rts,1,X,,,30000,30000,,4,0,,,,,,,\n", padded) &&
+            padded.slots.size() == 1,
+        "quoted kind and trailing empty cells tolerated");
 }
 
 }  // namespace
 
 int main() {
-  std::printf("Somfy backup codec host tests\n\n");
-  test_roundtrip();
-  test_tolerance();
+  test_record_rules();
+  test_remotes();
+  test_blob();
+  test_hex();
+  test_backup_round_trip();
+  test_legacy_rows();
   test_refusals();
   std::printf("\n%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;

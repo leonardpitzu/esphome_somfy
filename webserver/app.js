@@ -4,7 +4,8 @@
 // Embedded into the firmware and served at /somfy/app.js; the stock dashboard
 // is replaced by wiring `web_server: { version: 3, js_url: /somfy/app.js,
 // css_url: /somfy/style.css }`. It renders the node's own entities live from
-// the web_server event stream and adds a Backup & restore card. Plain script,
+// the web_server event stream and adds a Remotes card (the slots: create,
+// pair, link physical remotes, tune) and a Backup & restore card. Plain script,
 // no build step and no framework: a classic <script src> (js_url), so no imports.
 //
 // web_server REST contract this drives (verified against the 2026.11 source):
@@ -15,7 +16,10 @@
 //   POST /switch/<name>/{toggle|turn_on|turn_off}
 //   POST /number/<name>/set?value=<n>
 //   POST /text/<name>/set?value=<s>
-//   GET  /somfy/backup.csv               download every rolling code, slot and alias (CSV) (our handler)
+//   GET  /somfy/slots                    every slot bank as JSON (our handler)
+//   POST /somfy/slot?bank=&slot=&action= create|update|delete|prog|open|close|stop|my|link|unlink
+//   POST /somfy/reboot                   so new or renamed slots reach Home Assistant
+//   GET  /somfy/backup.csv               download every slot and rolling code (CSV) (our handler)
 //   POST /somfy/restore                  upload a backup body (our handler)
 // The URL id is the entity NAME (url-encoded); the event "id" is "<domain>/<name>".
 "use strict";
@@ -203,6 +207,257 @@
     };
   }
 
+  // ----- Remotes (slots) -----
+  // The list is re-read every few seconds, but never while a form is open or
+  // a field has focus, so typing is not lost.
+  var SLOTS_POLL_MS = 4000;
+  var slotsData = null;
+  var openForm = null;  // "bank/slot/kind" of the form on screen, or null
+
+  function slotsNote(msg) {
+    document.getElementById("slots-out").textContent = msg || "";
+  }
+  function qs(params) {
+    return Object.keys(params).filter(function (k) { return params[k] !== undefined; })
+      .map(function (k) { return encodeURIComponent(k) + "=" + encodeURIComponent(params[k]); }).join("&");
+  }
+  function slotAction(params, done) {
+    return fetch("/somfy/slot?" + qs(params), { method: "POST" })
+      .then(function (x) { return x.text().then(function (t) { return { ok: x.ok, text: t }; }); })
+      .then(function (r) {
+        slotsNote(r.ok ? params.action + " slot " + (Number(params.slot) + 1) + ": ok" : "Refused: " + r.text);
+        // A refused form stays as typed; a done one is re-read from the node.
+        if (!r.ok) return;
+        if (done) done();
+        loadSlots(true);
+      })
+      .catch(function (e) { slotsNote("Request failed: " + e); });
+  }
+  function loadSlots(force) {
+    var card = document.getElementById("slots");
+    if (!force && (openForm || card.contains(document.activeElement))) return;
+    fetch("/somfy/slots").then(function (x) {
+      if (!x.ok) throw new Error("HTTP " + x.status);
+      return x.json();
+    }).then(function (d) {
+      slotsData = d;
+      if (force || !openForm) renderSlots();
+    }).catch(function (e) { slotsNote("Could not read the slots: " + e); });
+  }
+  function seconds(ms) { return Math.round(ms / 100) / 10; }
+  function field(label, name, value, type, hint) {
+    var t = type || "text";
+    return '<label class="fld"><span>' + esc(label) + '</span><input name="' + esc(name) + '" type="' + t +
+      '" value="' + esc(value == null ? "" : value) + '"' + (t === "number" ? ' step="any"' : "") +
+      (hint ? ' placeholder="' + esc(hint) + '"' : "") + "></label>";
+  }
+  function check(label, name, on) {
+    return '<label class="fld"><span>' + esc(label) + '</span><input name="' + esc(name) +
+      '" type="checkbox"' + (on ? " checked" : "") + "></label>";
+  }
+  // The form fields shared by create and edit; times in seconds on screen.
+  function formFields(bank, s) {
+    var h = field("Name (entity)", "label", s ? s.label : "", "text", "e.g. Patio Door") +
+      field("Open time, s", "open_s", s ? seconds(s.open_ms) : 30, "number") +
+      field("Close time, s", "close_s", s ? seconds(s.close_ms) : 30, "number") +
+      field("Repeats", "repeat", s ? s.repeat : 4, "number") +
+      field("Next rolling code", "counter", "", "number", s && s.counter != null ? "now " + s.counter + ", blank keeps it" : "blank: keep or start at 1");
+    if (bank.iohc) {
+      h += field("MY position, %", "my_pct", s && s.my_bp != null ? s.my_bp / 100 : "", "number", "blank: none") +
+        check("Venetian", "venetian", s && s.venetian) +
+        field("Tilt steps", "tilt_steps", s ? s.tilt_steps : 12, "number") +
+        check("Tilt inverted", "tilt_inverted", s && s.tilt_inverted) +
+        field("MY tilt step", "my_tilt_step", s ? s.my_tilt_step : 6, "number");
+    }
+    return h;
+  }
+  function readForm(form, bank) {
+    var v = function (n) { var e = form.elements[n]; return e ? e.value.trim() : ""; };
+    var p = {
+      label: v("label"),
+      open_ms: v("open_s") === "" ? undefined : String(Math.round(parseFloat(v("open_s")) * 1000)),
+      close_ms: v("close_s") === "" ? undefined : String(Math.round(parseFloat(v("close_s")) * 1000)),
+      repeat: v("repeat") === "" ? undefined : v("repeat"),
+      counter: v("counter") === "" ? undefined : v("counter"),
+    };
+    if (bank.iohc) {
+      p.my_bp = v("my_pct") === "" ? "" : String(Math.round(parseFloat(v("my_pct")) * 100));
+      p.venetian = form.elements.venetian.checked ? "1" : "0";
+      p.tilt_steps = v("tilt_steps");
+      p.tilt_inverted = form.elements.tilt_inverted.checked ? "1" : "0";
+      p.my_tilt_step = v("my_tilt_step");
+    }
+    return p;
+  }
+  function slotRow(bank, s) {
+    var card = el("div", "slot");
+    var key = bank.bank + "/" + s.slot;
+    var head = el("div", "row");
+    var name = el("div", "name");
+    card.appendChild(head);
+    head.appendChild(name);
+    var base = { bank: bank.bank, slot: String(s.slot) };
+    function act(action, extra, done) {
+      var p = Object.assign({}, base, extra || {});
+      p.action = action;
+      return slotAction(p, done);
+    }
+    function button(text, cls, fn) {
+      var b = el("button", cls, text);
+      b.onclick = fn;
+      head.appendChild(b);
+      return b;
+    }
+    if (s.state === "broken") {
+      name.innerHTML = "<b>" + (s.slot + 1) + ".</b> unreadable record <small>left untouched; delete it to reuse the slot</small>";
+      button("Delete", "ghost", function () {
+        if (confirm("Delete the unreadable record in slot " + (s.slot + 1) + "?")) act("delete");
+      });
+      return card;
+    }
+    if (s.state === "empty") {
+      name.innerHTML = "<b>" + (s.slot + 1) + ".</b> <span class=\"muted\">empty</span>";
+      button("New remote", "ghost", function () {
+        openForm = openForm === key + "/new" ? null : key + "/new";
+        renderSlots();
+      });
+      if (openForm === key + "/new") {
+        var f = el("form", "slotform");
+        var extra = field("Remote id (hex)", "remote_id", "", "text", "blank: generate a new one");
+        if (bank.iohc) {
+          extra += '<label class="fld"><span>Protocol</span><select name="protocol"><option value="1w">1W</option>' +
+            '<option value="2w">2W (untested)</option></select></label>' +
+            field("System key (2W, 32 hex)", "encryption_key", "", "text", "1W: blank generates one") +
+            field("Motor node id (2W, hex)", "target_node", "", "text");
+        }
+        f.innerHTML = formFields(bank, null) + extra +
+          '<div class="row"><button type="submit">Create</button><button type="button" class="ghost">Cancel</button></div>';
+        f.onsubmit = function (ev) {
+          ev.preventDefault();
+          var p = readForm(f, bank);
+          p.remote_id = f.elements.remote_id.value.trim() || undefined;
+          if (bank.iohc) {
+            p.protocol = f.elements.protocol.value;
+            p.encryption_key = f.elements.encryption_key.value.trim() || undefined;
+            p.target_node = f.elements.target_node.value.trim() || undefined;
+          }
+          act("create", p, function () { openForm = null; });
+        };
+        f.querySelector("button.ghost").onclick = function () { openForm = null; renderSlots(); };
+        card.appendChild(f);
+      }
+      return card;
+    }
+    var state = s.operation !== "idle" ? s.operation : Math.round(s.position * 100) + "%";
+    name.innerHTML = "<b>" + (s.slot + 1) + ". " + esc(s.label) + "</b>" +
+      (s.registered ? "" : ' <span class="warn">reboot to show in HA</span>') +
+      "<small>" + esc(s.protocol.toUpperCase()) + " remote " + esc(s.id) + " - next code " +
+      esc(s.counter == null ? "unreadable" : s.counter) + " - " + esc(state) + "</small>";
+    ["open", "stop", "close"].forEach(function (verb) {
+      button(verb.charAt(0).toUpperCase() + verb.slice(1), verb === "stop" ? "ghost" : null, function () { act(verb); });
+    });
+    if (bank.iohc) button("MY", "ghost", function () { act("my"); });
+    button("PROG", "ghost", function () {
+      var msg = bank.iohc
+        ? "Pair this remote: put the motor in pairing mode first (see its manual). Send PROG now?"
+        : "Pair this remote: hold PROG on a remote already paired with the motor until it jogs, then send. Send PROG now?";
+      if (confirm(msg)) act("prog");
+    });
+    button("Edit", "ghost", function () {
+      openForm = openForm === key + "/edit" ? null : key + "/edit";
+      renderSlots();
+    });
+
+    var rem = el("div", "row remotes");
+    rem.appendChild(el("span", "muted", s.remotes.length ? "Follows:" : "Follows no physical remote"));
+    s.remotes.forEach(function (r) {
+      var chip = el("span", "chip", r + " ");
+      var x = el("a", null, "x");
+      x.href = "#";
+      x.title = "Unlink";
+      x.onclick = function (ev) { ev.preventDefault(); act("unlink", { remote: r }); };
+      chip.appendChild(x);
+      rem.appendChild(chip);
+    });
+    card.appendChild(rem);
+
+    if (openForm === key + "/edit") {
+      var f = el("form", "slotform");
+      f.innerHTML = formFields(bank, s) +
+        field("Link a remote (hex)", "link", "", "text", "or pick one under Heard") +
+        '<div class="row"><button type="submit">Save</button><button type="button" class="ghost" data-x="link">Link</button>' +
+        '<button type="button" class="ghost" data-x="cancel">Cancel</button><button type="button" class="ghost danger" data-x="delete">Delete</button></div>';
+      f.onsubmit = function (ev) {
+        ev.preventDefault();
+        act("update", readForm(f, bank), function () { openForm = null; });
+      };
+      f.querySelector('[data-x="link"]').onclick = function () {
+        var r = f.elements.link.value.trim();
+        if (r) act("link", { remote: r });
+      };
+      f.querySelector('[data-x="cancel"]').onclick = function () { openForm = null; renderSlots(); };
+      f.querySelector('[data-x="delete"]').onclick = function () {
+        if (confirm("Delete " + s.label + "? The motor stays paired with remote " + s.id +
+            "; the counter is kept, so restoring a backup brings it back.")) {
+          act("delete", null, function () { openForm = null; });
+        }
+      };
+      card.appendChild(f);
+    }
+    return card;
+  }
+  function heardList(bank) {
+    var wrap = el("div", "heard");
+    wrap.appendChild(el("h3", null, "Heard lately (" + bank.bank.toUpperCase() + ")"));
+    if (!bank.heard.length) {
+      wrap.appendChild(el("p", "hint", "Press a button on a physical remote; it shows up here."));
+      return wrap;
+    }
+    var used = bank.slots.filter(function (s) { return s.state === "used"; });
+    bank.heard.forEach(function (h) {
+      var row = el("div", "row");
+      row.appendChild(el("div", "name", h.id + "  " + h.command + "  " + h.age_s + " s ago"));
+      if (used.length) {
+        var sel = el("select");
+        used.forEach(function (s) {
+          var o = el("option", null, (s.slot + 1) + ". " + s.label);
+          o.value = s.slot;
+          sel.appendChild(o);
+        });
+        row.appendChild(sel);
+        var b = el("button", "ghost", "Link");
+        b.onclick = function () {
+          slotAction({ bank: bank.bank, slot: sel.value, action: "link", remote: h.id });
+        };
+        row.appendChild(b);
+      }
+      wrap.appendChild(row);
+    });
+    return wrap;
+  }
+  function renderSlots() {
+    var list = document.getElementById("slots-list");
+    list.textContent = "";
+    if (!slotsData) return;
+    document.getElementById("reboot-banner").classList.toggle("hidden", !slotsData.reboot_needed);
+    slotsData.banks.forEach(function (bank) {
+      if (slotsData.banks.length > 1) list.appendChild(el("h3", null, bank.bank.toUpperCase()));
+      if (bank.migration) list.appendChild(el("pre", null, "Migration:\n" + bank.migration));
+      bank.slots.forEach(function (s) { list.appendChild(slotRow(bank, s)); });
+      list.appendChild(heardList(bank));
+    });
+  }
+  function setupSlots() {
+    document.getElementById("reboot-btn").onclick = function () {
+      if (!confirm("Reboot the node now? Covers stop for a few seconds.")) return;
+      fetch("/somfy/reboot", { method: "POST" }).then(function () {
+        slotsNote("Rebooting...");
+      }).catch(function (e) { slotsNote("Request failed: " + e); });
+    };
+    loadSlots(true);
+    setInterval(function () { loadSlots(false); }, SLOTS_POLL_MS);
+  }
+
   function connect() {
     if (typeof EventSource === "undefined") {
       note("This browser has no EventSource; live state is unavailable.");
@@ -225,10 +480,21 @@
     main.appendChild(el("h1")).id = "title";
     main.lastChild.textContent = "Somfy";
 
+    var sl = el("div", "card");
+    sl.id = "slots";
+    sl.innerHTML =
+      '<h2 style="margin-top:0">Remotes</h2>' +
+      '<div id="reboot-banner" class="row banner hidden"><span class="name">Reboot to bring new, renamed or ' +
+      'deleted remotes to Home Assistant.</span><button id="reboot-btn">Reboot</button></div>' +
+      '<div id="slots-list"></div>' +
+      '<pre id="slots-out"></pre>';
+    main.appendChild(sl);
+
     var bk = el("div", "card");
     bk.innerHTML =
       '<h2 style="margin-top:0">Backup &amp; restore</h2>' +
-      '<p class="hint">The file holds the io-homecontrol controller keys in clear: keep it private.</p>' +
+      '<p class="hint">The file holds the io-homecontrol keys in clear: keep it private. ' +
+      'A restore never moves a rolling code back.</p>' +
       '<div class="row"><a href="/somfy/backup.csv" download>Download backup</a></div>' +
       '<div class="row"><input type="file" id="restore-file" accept=".csv,text/csv">' +
       '<button id="restore-btn">Upload &amp; restore</button></div>' +
@@ -254,6 +520,7 @@
 
   function start() {
     build();
+    setupSlots();
     setupBackup();
     connect();
   }

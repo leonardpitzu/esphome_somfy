@@ -3,8 +3,9 @@
 #   1. io-homecontrol protocol golden vectors (AES oracle: CommonCrypto / OpenSSL)
 #   2. RX-sync animator, the dead-reckoning used to follow a physical remote
 #   3. RTS cover behaviour, incl. the physical-remote -> HA state sync
-#   4. v2 CSV backup codec (web_backup)
-#   5. web-to-main-loop hand-off of the backup routes
+#   4. slot record, its NVS blob and the v2 CSV backup codec
+#   5. slot store: migration, edits, backup and restore over a fake NVS
+#   6. web-to-main-loop hand-off of the page routes
 #
 # No ESPHome toolchain needed; ./stubs provides the minimal ESPHome surface.
 # These cover what `esphome compile` cannot: a firmware build succeeding proves
@@ -65,9 +66,26 @@ run_suite "RTS cover" "$TMP/rts_cover" \
   ../../components/somfy/somfy_hub_rts.cpp \
   ../../components/somfy/somfy_time_based_cover.cpp
 
-run_suite "backup codec" "$TMP/somfy_record" \
+run_suite "slot record and backup codec" "$TMP/somfy_record" \
   test_somfy_record.cpp \
   ../../components/somfy/somfy_record.cpp
+
+run_suite "slot store" "$TMP/somfy_slot_store" \
+  test_somfy_slot_store.cpp \
+  ../../components/somfy/somfy_slot_store.cpp \
+  ../../components/somfy/somfy_record.cpp
+
+run_suite "RTS slot bank" "$TMP/rts_slots" \
+  -I stubs "${COMPONENT_WARNINGS[@]}" \
+  -DUSE_SOMFY_RTS -DUSE_SOMFY_SLOTS \
+  test_rts_slots.cpp \
+  ../../components/somfy/somfy_slots.cpp \
+  ../../components/somfy/somfy_slot_store.cpp \
+  ../../components/somfy/somfy_record.cpp \
+  ../../components/somfy/somfy_rts.cpp \
+  ../../components/somfy/somfy_hub_rts.cpp \
+  ../../components/somfy/somfy_time_based_cover.cpp \
+  ../../components/somfy/NVSRollingCodeStorage.cpp
 
 run_suite "loop call" "$TMP/somfy_loop_call" \
   -pthread test_somfy_loop_call.cpp

@@ -8,7 +8,6 @@
 #include "NVSRollingCodeStorage.h"
 #include "rx_sync_animator.h"
 #include "somfy_time_based_cover.h"
-#include "esphome/components/button/button.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include <array>
@@ -18,12 +17,7 @@
 #include <memory>
 #include <vector>
 #include <algorithm>
-
-namespace esphome {
-namespace text_sensor {
-class TextSensor;
-}
-}  // namespace esphome
+#include <string>
 
 namespace esphome {
 namespace somfy {
@@ -53,22 +47,28 @@ public:
     if (it == this->receive_remote_codes_.end() || *it != code)
       this->receive_remote_codes_.insert(it, code);
   }
-  void set_log_text_sensor(text_sensor::TextSensor *ts) { this->log_text_sensor_ = ts; }
-  void set_prog_button(button::Button *btn) { this->cover_prog_button_ = btn; }
+  void clear_receive_remote_codes() { this->receive_remote_codes_.clear(); }
   void set_remote_code(uint32_t code) { this->remote_code_ = code; }
-  void set_storage_namespace(const char *ns) { this->storage_namespace_ = ns; }
-  void set_storage_key(const char *key) { this->storage_key_ = key; }
+  /// Rolling-code counter; safe after setup (the old NVS handle is closed).
+  void reconfigure_storage(const std::string &ns, const std::string &key);
   void set_initial_rolling_code(uint16_t code) { this->initial_rolling_code_ = code; }
   void set_repeat_count(int count) { this->repeat_count_ = count; }
+  /// A disabled cover (an empty slot) neither transmits nor follows remotes.
+  void set_enabled(bool enabled) { this->enabled_ = enabled; }
 
-  /// Identity and stream name, for the web backup.
   uint32_t get_remote_code() const { return this->remote_code_; }
-  const char *get_storage_namespace() const { return this->storage_namespace_; }
-  const char *get_storage_key() const { return this->storage_key_; }
   /// Next rolling code to send; 0 when unreadable or before setup().
   uint16_t peek_next_rolling_code() const;
-  /// Make `next_code` the next one sent (a restore); false if it was not stored.
+  /// Make `next_code` the next one sent; false if it was not stored.
   bool seed_rolling_code(uint16_t next_code);
+  /// PROG: pairs this virtual remote with a motor in programming mode.
+  void send_prog();
+
+  /// The slot bank drives the cover's lifecycle instead of the scheduler.
+  // call() runs setup() on its first invocation and moves the component state
+  // on, so the following runtime_loop() calls reach loop() and not setup() again.
+  void runtime_setup() { this->call(); }
+  void runtime_loop() { this->call(); }
 
   cover::CoverTraits get_traits() override;
 
@@ -79,19 +79,18 @@ protected:
   SomfyRtsHub *hub_{nullptr};
 
   // Per-device config
-  button::Button *cover_prog_button_{nullptr};
   uint32_t remote_code_{0};
-  const char *storage_namespace_{nullptr};
-  const char *storage_key_{nullptr};
+  std::string storage_namespace_;
+  std::string storage_key_;
   uint16_t initial_rolling_code_{1};
   int repeat_count_{4};
+  bool enabled_{true};
 
   // Rolling code storage
   std::unique_ptr<NVSRollingCodeStorage> storage_;
 
   // RX state (for keeping HA in sync with physical remotes)
-  std::vector<uint32_t> receive_remote_codes_;
-  text_sensor::TextSensor *log_text_sensor_{nullptr};
+  std::vector<uint32_t> receive_remote_codes_;  // sorted; empty follows none
 
   // Physical-remote UI animation state.
   RxSyncAnimator rx_sync_;
@@ -109,7 +108,6 @@ protected:
   void open();
   void close();
   void stop();
-  void program();
 
   // Automations
   std::unique_ptr<Automation<>> automationTriggerUp_{nullptr};

@@ -1,17 +1,20 @@
 #pragma once
 
-// Pure logic of the v2 backup file: what a somfy node keeps across reboots, as
-// editable CSV text.  No ESP-IDF or ESPHome here, so tests/cpp runs it on the
-// host.  Aligned with esphome_nice's nice_remote and esphome_electra's
-// electra_record: same header comment line, same CSV rules (blanks, quotes,
-// CRLF and padded rows tolerated), whole body checked before anything is used.
+// Pure logic of a remote slot: the record kept in NVS, its checks, and its row
+// in the v2 backup file.  No ESP-IDF or ESPHome here, so tests/cpp runs it on
+// the host.
 //
-// One file covers every kind of state on the node, one row each:
-//   rts    a YAML RTS cover's rolling-code stream (its identity is in YAML)
-//   iohc   a YAML io-homecontrol cover's stream (identity in YAML too)
-//   slot   a managed io-homecontrol slot: the whole controller identity,
-//          AES key included in plain hex (the file is a secret)
-//   alias  a managed receive-only remote alias: remote code -> controller ids
+// A slot is one virtual remote the node transmits as (RTS, io-homecontrol 1W or
+// 2W) plus everything that used to live in YAML: the label (the entity name),
+// travel times, MY and tilt, and the physical remotes it follows.  The rolling
+// code is not in the record: the record names an NVS counter (namespace + key),
+// so a slot migrated from a YAML cover keeps writing the counter it always did.
+//
+// The backup file keeps the header and the first five columns of the v2 file
+// the YAML covers wrote (kind,key,namespace,id,counter), so an old backup still
+// restores the counters of the slots it matches.  Same CSV rules as
+// esphome_nice and esphome_electra: blanks, quotes, CRLF and padded rows are
+// tolerated, and the whole body is checked before anything is used.
 
 #include <cstddef>
 #include <cstdint>
@@ -23,94 +26,111 @@ namespace somfy {
 
 /// NVS limit for keys and namespace names.
 constexpr size_t NVS_NAME_MAX = 15;
-/// io-homecontrol node ids and remote codes are 24-bit.
-constexpr uint32_t NODE_ID_MAX = 0x00FFFFFF;
-/// AES-128 controller key.
+/// RTS remote codes and io-homecontrol node ids are 24-bit.
+constexpr uint32_t REMOTE_ID_MAX = 0x00FFFFFF;
+/// io-homecontrol broadcast address; never a controller id.
+constexpr uint32_t IOHC_BROADCAST_ID = 0x00003F;
+/// AES-128 controller key (1W) or system key (2W).
 constexpr size_t IOHC_KEY_BYTES = 16;
-/// Managed slots and the controller ids one alias can name (both 32 today).
-constexpr uint8_t BACKUP_MAX_SLOTS = 32;
+/// Physical remotes one slot follows; a group channel counts as one.
+constexpr size_t SLOT_MAX_REMOTES = 8;
+/// Longest label in bytes; it becomes the entity name.
+constexpr size_t SLOT_LABEL_MAX = 31;
+/// Slots per hub.
+constexpr uint8_t SLOTS_MAX = 32;
 /// Basis points of travel: 10000 is fully open.
 constexpr uint16_t POSITION_BP_MAX = 10000;
-/// Travel times share a 24-bit field with the MY tilt step in the record.
-constexpr uint32_t DURATION_MS_MAX = 0x00FFFFFF;
-/// Venetian tilt detents, as the manager's venetian action accepts them.
+/// Travel time bounds; a typo of a zero too many fails rather than freezes.
+constexpr uint32_t DURATION_MS_MIN = 1000;
+constexpr uint32_t DURATION_MS_MAX = 600000;
+/// Frame repeats per press; each RTS repeat blocks the loop ~140 ms.
+constexpr uint8_t REPEAT_COUNT_MIN = 1;
+constexpr uint8_t REPEAT_COUNT_MAX = 20;
+/// Venetian tilt detents.
 constexpr uint8_t TILT_STEPS_MAX = 254;
 
-enum class CounterKind : uint8_t { RTS, IOHC };
+enum class SlotProtocol : uint8_t { RTS = 0, IOHC_1W = 1, IOHC_2W = 2 };
 
-/// A YAML cover's rolling-code stream.  `counter` is the next code to send;
-/// an empty cell (unreadable on backup) means nothing to restore.
-struct CounterRow {
-  CounterKind kind{CounterKind::RTS};
-  std::string key;
+struct SlotRecord {
+  SlotProtocol protocol{SlotProtocol::RTS};
+  uint32_t remote_id{0};
+  std::string label;
+  std::string counter_ns;
+  std::string counter_key;
+  uint32_t open_ms{30000};
+  uint32_t close_ms{30000};
+  bool has_my_position{false};
+  uint16_t my_position_bp{5000};
+  uint8_t repeat_count{4};
+  bool venetian{false};
+  uint8_t tilt_steps{12};
+  bool tilt_inverted{false};
+  uint8_t my_tilt_step{6};
+  uint8_t key[IOHC_KEY_BYTES]{};  ///< io-homecontrol only; all zero for RTS
+  uint32_t target_node{0};        ///< 2W only
+  std::vector<uint32_t> remotes;  ///< sorted, unique
+};
+
+const char *slot_protocol_name(SlotProtocol protocol);
+bool slot_protocol_parse(const std::string &name, SlotProtocol &out);
+bool slot_protocol_is_iohc(SlotProtocol protocol);
+
+/// Empty when `rec` may be stored, else why not.
+std::string slot_record_check(const SlotRecord &rec);
+/// Label rules alone (the page edits it on its own).
+std::string slot_label_check(const std::string &label);
+
+/// Add or remove a followed remote; empty on success, else why not.
+std::string slot_add_remote(SlotRecord &rec, uint32_t remote);
+std::string slot_remove_remote(SlotRecord &rec, uint32_t remote);
+
+/// The NVS blob: magic, version, fields, FNV-1a checksum.
+std::vector<uint8_t> slot_record_encode(const SlotRecord &rec);
+/// False on a bad magic, version, length or checksum, or a record that fails
+/// slot_record_check.
+bool slot_record_decode(const uint8_t *data, size_t len, SlotRecord &out);
+
+/// "088335" style, as the backup file and the page write ids.
+std::string slot_hex24(uint32_t value);
+/// 1..REMOTE_ID_MAX in hex, with or without a 0x prefix.
+bool slot_parse_hex24(const std::string &text, uint32_t &out);
+/// 32 hex digits.
+bool slot_parse_key(const std::string &text, uint8_t (&out)[IOHC_KEY_BYTES]);
+std::string slot_key_hex(const uint8_t (&key)[IOHC_KEY_BYTES]);
+
+// ---------------------------------------------------------------------------
+//  Backup file
+// ---------------------------------------------------------------------------
+
+/// A whole slot.  `counter` is the next rolling code; 0 (unreadable on backup,
+/// or an empty cell) means none to restore.
+struct BackupSlotRow {
+  uint8_t slot{0};
+  uint16_t counter{0};
+  SlotRecord rec;
+};
+
+/// A counter row of the YAML-cover era (kind rts or iohc): it seeds the slot
+/// that uses the same counter and the same remote id.
+struct BackupCounterRow {
+  bool iohc{false};
   std::string ns;
-  uint32_t remote_code{0};
-  bool has_counter{false};
+  std::string key;
+  uint32_t remote_id{0};
   uint16_t counter{0};
 };
 
-enum class SlotState : uint8_t { ACTIVE, ARCHIVED };
-
-/// A managed slot, decoded from its packed record into editable columns.
-struct SlotRow {
-  uint8_t slot{0};
-  uint32_t node_id{0};
-  uint8_t encryption_key[IOHC_KEY_BYTES]{};
-  SlotState state{SlotState::ACTIVE};
-  uint32_t physical_remote{0};  ///< 0: none (an empty cell)
-  uint32_t open_ms{0};
-  uint32_t close_ms{0};
-  uint16_t my_position_bp{0};
-  uint8_t repeat_count{0};
-  bool venetian{false};  ///< the three tilt fields are empty cells when false
-  uint8_t tilt_steps{0};  ///< 1..TILT_STEPS_MAX
-  bool tilt_inverted{false};
-  uint8_t my_tilt_step{0};  ///< 0..tilt_steps
-  uint16_t counter{0};  ///< next rolling code 1..65535; 0 (unreadable) is an empty cell,
-                        ///< which a restore rejects
-};
-
-/// A receive-only physical remote and the controller ids it drives.
-struct AliasRow {
-  uint32_t remote_code{0};
-  std::vector<uint32_t> node_ids;
-};
-
 struct BackupFile {
-  std::vector<CounterRow> counters;
-  std::vector<SlotRow> slots;
-  std::vector<AliasRow> aliases;
+  std::vector<BackupSlotRow> slots;
+  std::vector<BackupCounterRow> counters;
 };
 
-extern const char *const SOMFY_BACKUP_HEADER;
-
-std::string somfy_counter_line(const CounterRow &row);
-std::string somfy_slot_line(const SlotRow &row);
-/// `index` is the alias record's storage position (alias00..alias31).
-std::string somfy_alias_line(uint8_t index, const AliasRow &row);
-
-/// Parse a whole backup body.  Every line is checked; on the first bad one this
+/// Header and column line every backup starts with.
+std::string somfy_backup_header();
+std::string somfy_backup_line(const BackupSlotRow &row);
+/// Parse a whole body.  Every line is checked; on the first bad one this
 /// returns false with `error` set and `out` empty.
 bool somfy_backup_parse(const std::string &body, BackupFile &out, std::string &error);
-
-/// The managed-slot side of a backup, implemented by somfy_iohc_manager so the
-/// web backup in this component needs no dependency on it.  Every call runs on
-/// the main loop.
-class ManagedBackupSource {
- public:
-  /// Empty when backup or restore may run now, else the reason it may not
-  /// (a move, swap, transfer or pairing in progress).
-  virtual std::string backup_blocked() = 0;
-  /// Append the ACTIVE and ARCHIVED slots and every alias, in storage order.
-  virtual void append_backup(std::string &body) = 0;
-  /// Check the slot and alias rows against what is stored; writes nothing.
-  virtual bool check_restore(const BackupFile &file, std::string &error) const = 0;
-  /// Write the slot and alias rows; call only after check_restore passed.
-  virtual bool apply_restore(const BackupFile &file, std::string &error) = 0;
-
- protected:
-  ~ManagedBackupSource() = default;
-};
 
 }  // namespace somfy
 }  // namespace esphome

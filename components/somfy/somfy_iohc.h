@@ -153,6 +153,7 @@ class SomfyIohcCover : public SomfyTimeBasedCover {
     this->my_position_ = position;
     this->has_my_position_ = true;
   }
+  void clear_my_position() { this->has_my_position_ = false; }
   void set_remote_code(uint32_t code) { this->node_id_ = code & 0x00FFFFFF; }
   void set_storage_key(const char *key) { this->storage_key_ = key == nullptr ? "" : key; }
   void set_storage_namespace(const char *ns) { this->storage_namespace_ = ns == nullptr ? "" : ns; }
@@ -214,7 +215,9 @@ class SomfyIohcCover : public SomfyTimeBasedCover {
   // not enter control(), build a frame, or consume a rolling code.
   void runtime_observe_command(uint16_t main_param);
   void runtime_observe_tilt(bool clockwise, uint8_t steps);
-  void runtime_setup() { this->call_setup(); }
+  // call() runs setup() on its first invocation and moves the component state
+  // on, so the following runtime_loop() calls reach loop() and not setup() again.
+  void runtime_setup() { this->call(); }
   void runtime_loop() { this->call(); }
 
 #ifdef USE_SOMFY_IOHC_RX

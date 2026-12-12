@@ -879,7 +879,7 @@ void SomfyIohcCover::on_iohc_packet_(const IohcDecodedPacket &pkt) {
     return;
   // --- State-sync + discovery: surface movement commands sent by physical
   //     io-homecontrol remotes so the HA UI matches the motor when driven
-  //     outside HA. Runs for both 1W and 2W covers — a foreign remote command
+  //     outside HA. Runs for both 1W and 2W covers - a foreign remote command
   //     is a 1W broadcast frame regardless of this cover's own mode, so we must
   //     inspect it before the 2W target-node filter below drops it. ---
   if (this->venetian_ && pkt.src_node != this->node_id_ &&
@@ -958,7 +958,7 @@ void SomfyIohcCover::on_iohc_packet_(const IohcDecodedPacket &pkt) {
 
     if (decoded) {
       if (duplicate)
-        return;  // repeat frame from the remote's burst — already handled
+        return;  // repeat frame from the remote's burst - already handled
       if (this->venetian_ && main_param == iohc_cmd::MP_STOP) {
         this->stage_rx_stop_(pkt.src_node, pkt.rssi, sequence, has_sequence,
                              tilt_steps);
@@ -997,9 +997,9 @@ void SomfyIohcCover::on_iohc_packet_(const IohcDecodedPacket &pkt) {
 #ifdef USE_SOMFY_IOHC_RX
 
 bool SomfyIohcCover::is_allowed_remote_(uint32_t code) const {
-  // Empty list = discovery / accept-all (matches RTS semantics).
-  return this->receive_remote_codes_.empty() ||
-         std::binary_search(this->receive_remote_codes_.begin(), this->receive_remote_codes_.end(), code);
+  // A cover follows only the remotes linked to its slot: an empty list follows
+  // none, so a neighbour's remote never moves the estimate (same rule as RTS).
+  return std::binary_search(this->receive_remote_codes_.begin(), this->receive_remote_codes_.end(), code);
 }
 
 bool SomfyIohcCover::decode_execute_param_(const IohcDecodedPacket &pkt, uint16_t &main_param) {

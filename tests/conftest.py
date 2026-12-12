@@ -19,6 +19,8 @@ def _install_esphome_mocks():
 
     cv.Invalid = Invalid
     cv.string = lambda value: str(value)
+    cv.string_strict = lambda value: str(value)
+    cv.hex_uint32_t = lambda value: int(value, 16) if isinstance(value, str) else int(value)
     esphome.config_validation = cv
 
     # --- esphome.final_validate ---
@@ -41,7 +43,7 @@ def _install_esphome_mocks():
     entity_helpers = MagicMock()
     entity_helpers.register_device_class = MagicMock(return_value=1)
 
-    # --- sub-packages imported by __init__.py and cover.py ---
+    # --- sub-packages imported by __init__.py ---
     components = MagicMock()
     esphome.components = components
 
@@ -69,5 +71,5 @@ def _install_esphome_mocks():
 # Install mocks before any test module tries to import from the component.
 _install_esphome_mocks()
 
-# Add the components directory to sys.path so `from somfy.cover import …` works.
+# Add the components directory to sys.path so `import somfy` works.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "components"))
