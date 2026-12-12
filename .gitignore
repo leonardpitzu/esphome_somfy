@@ -1,121 +1,30 @@
-# Byte-compiled / optimized / DLL files
+# What git must never see here: build output, local tooling, secrets, agent notes.
+
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
-
-# C extensions
-*.so
-
-# Distribution / packaging
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-cov.xml
-*.cover
-.hypothesis/
+.venv/
 .pytest_cache/
+.ruff_cache/
 
-# Translations
-*.mo
-*.pot
-
-# pyenv
-.python-version
-
-# asdf
-.tool-versions
-
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-venv-*/
-
-# mypy
-.mypy_cache/
-
-# IDEs
-.idea/
-.vscode/
-*.sublime-project
-*.sublime-workspace
-
-# Eclipse
-.project
-.cproject
-.pydevproject
-.settings/
-
-# Vim
-*.swp
-
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-Icon
-._*
-
-# ESPHome
+# ESPHome / PlatformIO build output (any depth, e.g. tests/fixtures/.esphome)
 .esphome/
-config/
+.pio/
 sdkconfig.*
 !sdkconfig.defaults
 
-# PlatformIO
-.pioenvs/
-.piolibdeps/
-.pio/
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
 
-# CMake
-cmake-build-*/
-CMakeCache.txt
-CMakeFiles/
-CMakeScripts/
-Makefile
-cmake_install.cmake
-install_manifest.txt
-compile_commands.json
-CTestTestfile.cmake
-/*.cbp
-
-# Tests build artifacts
-tests/build/
-tests/.esphome/
-
-# Agent memory (local only - never publish)
-AGENTS.md
-
-# ESPHome secrets (Wi-Fi, repo URL with token) live in the add-on, never here
+# Secrets: Wi-Fi and the private repo URL live in the ESPHome add-on, never here
 secrets.yaml
+.env
+
+# Local agent notes (never publish)
+AGENTS.md
+MEMORY.md
+
+# Pinned upstream sources for the booster reviews (Momentum, ESPHome, TI)
+.refs/
