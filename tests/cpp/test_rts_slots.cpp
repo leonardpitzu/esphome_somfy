@@ -1,8 +1,7 @@
 // Host-side end-to-end tests for the RTS slot bank (somfy_slots.cpp).
 //
-// The bank is the piece that turns NVS records into live covers: it runs the
-// one-time migration of the YAML covers, registers the entities, and serves
-// the page actions.  A mistake there loses a shade's rolling code or binds a
+// The bank is the piece that turns NVS records into live covers: it loads the
+// records, registers the entities, and serves the page actions.  A mistake there loses a shade's rolling code or binds a
 // cover to the wrong remote, and no compile catches it.  These tests run the
 // REAL bank, slot store, record codec, RTS cover, hub and NVS rolling code
 // storage against an in-memory NVS, so the counters the covers advance are
@@ -198,24 +197,19 @@ somfy::SlotParam params(const Params &p) {
   };
 }
 
-/// One boot of the node: hub, transmitter and bank, with an optional migration.
+/// One boot of the node: hub, transmitter and bank over whatever is in NVS.
 struct Boot {
   remote_transmitter::RemoteTransmitterComponent tx;
   TestHub hub;
   TestBank bank;
 
-  explicit Boot(bool with_migration) {
+  Boot() {
     App.covers.clear();
     this->hub.set_remote_transmitter(&this->tx);
     this->hub.setup();
     this->bank.set_hub(&this->hub);
     this->bank.set_slot_count(SLOT_COUNT);
     this->bank.set_device_class_index(SHUTTER_DC);
-    if (with_migration) {
-      this->bank.add_migration(0, LABEL, COVER_CODE, "somfy", "KeyA", TRAVEL_MS, TRAVEL_MS, 4, {WALL_REMOTE});
-      // A typo in the key: the counter does not exist, nothing may be written.
-      this->bank.add_migration(1, "Rex Door", 0x123457, "somfy", "KeyTypo", TRAVEL_MS, TRAVEL_MS, 4, {});
-    }
     this->bank.create_slots();
     this->bank.setup();
   }
@@ -245,9 +239,26 @@ bool contains(const std::string &haystack, const std::string &needle) {
 void fresh_nvs() {
   g_nvs.reset();
   g_millis = 1000;
-  // The YAML cover's counter as the old firmware left it.
+}
+
+/// Slot 0 as a node moved over from a YAML cover has it: the record keeps
+/// writing the old cover's counter (somfy/KeyA) under the old cover's name.
+void nvs_with_slot0() {
+  fresh_nvs();
   g_nvs.namespaces.insert("somfy");
   g_nvs.u16["somfy/KeyA"] = LIVE_COUNTER;
+  somfy::SlotRecord rec;
+  rec.protocol = somfy::SlotProtocol::RTS;
+  rec.remote_id = COVER_CODE;
+  rec.label = LABEL;
+  rec.counter_ns = "somfy";
+  rec.counter_key = "KeyA";
+  rec.open_ms = TRAVEL_MS;
+  rec.close_ms = TRAVEL_MS;
+  rec.repeat_count = 4;
+  rec.remotes = {WALL_REMOTE};
+  g_nvs.namespaces.insert("somfy_slots");
+  g_nvs.blobs["somfy_slots/rs00"] = somfy::slot_record_encode(rec);
 }
 
 }  // namespace
@@ -256,67 +267,48 @@ void fresh_nvs() {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// The YAML cover moves into slot 0 on its existing counter, under its name.
-static void test_migration() {
-  printf("migration\n");
-  fresh_nvs();
-  Boot boot(true);
+/// A stored record comes back as a registered cover on its own counter.
+static void test_boot_from_nvs() {
+  printf("boot from NVS\n");
+  nvs_with_slot0();
+  Boot boot;
 
-  check(boot.bank.store().state(0) == SlotState::USED, "migrated slot is used");
+  check(boot.bank.store().state(0) == SlotState::USED, "stored slot is used");
   const auto &rec = boot.bank.store().record(0);
   check(rec.remote_id == COVER_CODE && rec.counter_ns == "somfy" && rec.counter_key == "KeyA",
-        "record points at the old remote and counter");
-  check(rec.remotes.size() == 1 && rec.remotes[0] == WALL_REMOTE, "allowed remote carried over");
-  check(counter("somfy", "KeyA") == LIVE_COUNTER, "migration leaves the counter alone");
-  check(g_nvs.blobs.count("somfy_slots/rs00") == 1, "record written to NVS");
-
-  check(boot.bank.store().state(1) == SlotState::EMPTY, "missing counter: slot stays empty");
-  check(g_nvs.u16.count("somfy/KeyTypo") == 0, "missing counter is not created");
+        "record points at its remote and counter");
+  check(rec.remotes.size() == 1 && rec.remotes[0] == WALL_REMOTE, "linked remote loaded");
+  check(counter("somfy", "KeyA") == LIVE_COUNTER, "boot leaves the counter alone");
+  check(boot.bank.store().state(1) == SlotState::EMPTY, "other slots empty");
 
   check(App.covers.size() == 1, "only the used slot is registered");
   if (!App.covers.empty()) {
     const auto &reg = App.covers[0];
-    check(std::strcmp(reg.name, LABEL) == 0, "entity name is the old cover name");
+    check(std::strcmp(reg.name, LABEL) == 0, "entity name is the label");
     check(reg.hash == fnv1_hash_object_id(LABEL, std::strlen(LABEL)), "object id hash matches a YAML cover");
     check(reg.fields == SHUTTER_DC, "device class carried in the entity fields");
     check(reg.obj == boot.bank.cover(0), "registered object is the slot's cover");
   }
-
-  const std::string json = boot.json();
-  check(contains(json, "slot 0 Rex Window: migrated"), "page reports the migration");
-  check(contains(json, "slot 1 Rex Door: counter key not found"), "page reports the missing counter");
-  check(contains(json, "\"counter\":1000"), "page shows the live counter");
+  check(contains(boot.json(), "\"counter\":1000"), "page shows the live counter");
 }
 
-/// A second boot with the migrate: block still in the YAML changes nothing.
-static void test_migration_is_idempotent() {
-  printf("migration on the next boot\n");
-  fresh_nvs();
-  { Boot first(true); }
+/// Booting twice changes nothing in NVS.
+static void test_reboot_writes_nothing() {
+  printf("reboot\n");
+  nvs_with_slot0();
+  { Boot first; }
   const auto blob = g_nvs.blobs["somfy_slots/rs00"];
-  Boot second(true);
-  check(contains(second.json(), "slot 0 Rex Window: already migrated"), "second run reports already done");
+  Boot second;
   check(g_nvs.blobs["somfy_slots/rs00"] == blob, "record unchanged");
   check(counter("somfy", "KeyA") == LIVE_COUNTER, "counter unchanged");
   check(App.covers.size() == 1, "still registered");
 }
 
-/// After the migrate: block is removed, the slot comes back from NVS alone.
-static void test_boot_without_migration() {
-  printf("boot without migrate:\n");
-  fresh_nvs();
-  { Boot first(true); }
-  Boot plain(false);
-  check(plain.bank.store().state(0) == SlotState::USED, "slot loaded from NVS");
-  check(App.covers.size() == 1 && std::strcmp(App.covers[0].name, LABEL) == 0, "registered under its label");
-  check(!contains(plain.json(), "migrated"), "no migration report");
-}
-
 /// Commands from HA and the page send on the slot's own counter only.
 static void test_tx_uses_the_slot_counter() {
   printf("TX\n");
-  fresh_nvs();
-  Boot boot(true);
+  nvs_with_slot0();
+  Boot boot;
 
   check(boot.act("open", 0).empty(), "open accepted");
   check(boot.tx.transmit_count == 1, "one frame sent");
@@ -333,8 +325,8 @@ static void test_tx_uses_the_slot_counter() {
 /// A linked physical remote moves the cover; anything else is only listed.
 static void test_rx_and_heard_list() {
   printf("RX\n");
-  fresh_nvs();
-  Boot boot(true);
+  nvs_with_slot0();
+  Boot boot;
   boot.bank.cover(0)->position = 1.0f;
 
   boot.hub.deliver(STRANGER, somfy::RtsCommand::Down);
@@ -356,8 +348,8 @@ static void test_rx_and_heard_list() {
 /// Page life cycle of a new virtual remote: create, pair, link, edit, delete.
 static void test_page_actions() {
   printf("page actions\n");
-  fresh_nvs();
-  Boot boot(true);
+  nvs_with_slot0();
+  Boot boot;
 
   check(boot.act("create", 0) == "slot is not empty", "create refuses a used slot");
   check(boot.act("create", 2, {{"label", "Rex Shed"}, {"open_ms", "500"}}) == "open time out of range",
@@ -404,10 +396,10 @@ static void test_page_actions() {
 }
 
 /// Renaming a registered slot needs a reboot; times apply at once.
-static void test_update_migrated_slot() {
+static void test_update_slot() {
   printf("update\n");
-  fresh_nvs();
-  Boot boot(true);
+  nvs_with_slot0();
+  Boot boot;
   check(boot.act("update", 0, {{"open_ms", "15000"}}).empty(), "times accepted");
   check(!boot.bank.reboot_needed(), "times need no reboot");
   check(boot.bank.store().record(0).open_ms == 15000, "times stored");
@@ -422,7 +414,7 @@ static void test_broken_record() {
   fresh_nvs();
   g_nvs.namespaces.insert("somfy_slots");
   g_nvs.blobs["somfy_slots/rs03"] = {0x00, 0x01, 0x02};
-  Boot boot(false);
+  Boot boot;
   check(boot.bank.store().state(3) == SlotState::BROKEN, "garbage record is broken");
   check(App.covers.empty(), "broken slot not registered");
   check(boot.act("open", 3) == "slot is not in use", "broken slot refuses commands");
@@ -431,13 +423,12 @@ static void test_broken_record() {
 }
 
 int main() {
-  test_migration();
-  test_migration_is_idempotent();
-  test_boot_without_migration();
+  test_boot_from_nvs();
+  test_reboot_writes_nothing();
   test_tx_uses_the_slot_counter();
   test_rx_and_heard_list();
   test_page_actions();
-  test_update_migrated_slot();
+  test_update_slot();
   test_broken_record();
   printf("%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;

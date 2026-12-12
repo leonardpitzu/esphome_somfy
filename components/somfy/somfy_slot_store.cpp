@@ -12,24 +12,6 @@ namespace {
 constexpr int FRESH_ID_ATTEMPTS = 64;
 }  // namespace
 
-const char *migrate_outcome_name(MigrateOutcome outcome) {
-  switch (outcome) {
-    case MigrateOutcome::MIGRATED:
-      return "migrated";
-    case MigrateOutcome::ALREADY_DONE:
-      return "already migrated";
-    case MigrateOutcome::SLOT_TAKEN:
-      return "slot holds another remote or is unreadable, nothing written";
-    case MigrateOutcome::NO_COUNTER:
-      return "counter key not found in NVS (typo?), nothing written";
-    case MigrateOutcome::INVALID:
-      return "entry invalid or clashes with another slot, nothing written";
-    case MigrateOutcome::STORAGE_ERROR:
-      return "NVS error, nothing written";
-  }
-  return "?";
-}
-
 SlotStore::SlotStore(SlotStorage &storage, char prefix, bool iohc, uint8_t count)
     : storage_(storage), prefix_(prefix), iohc_(iohc), records_(count), states_(count, SlotState::EMPTY) {}
 
@@ -138,31 +120,6 @@ uint32_t SlotStore::fresh_remote_id(const std::function<uint32_t()> &rng) const 
       return id;
   }
   return 0;
-}
-
-MigrateOutcome SlotStore::migrate(uint8_t i, const SlotRecord &rec) {
-  if (i >= this->count() || !slot_record_check(rec).empty())
-    return MigrateOutcome::INVALID;
-  if (this->states_[i] == SlotState::USED) {
-    const SlotRecord &cur = this->records_[i];
-    const bool same = cur.remote_id == rec.remote_id && cur.counter_ns == rec.counter_ns &&
-                      cur.counter_key == rec.counter_key;
-    return same ? MigrateOutcome::ALREADY_DONE : MigrateOutcome::SLOT_TAKEN;
-  }
-  if (this->states_[i] == SlotState::BROKEN)
-    return MigrateOutcome::SLOT_TAKEN;
-  uint16_t next = 0;
-  switch (this->storage_.peek_counter(rec.counter_ns, rec.counter_key, next)) {
-    case SlotStorage::Read::MISSING:
-      return MigrateOutcome::NO_COUNTER;
-    case SlotStorage::Read::FAILED:
-      return MigrateOutcome::STORAGE_ERROR;
-    case SlotStorage::Read::FOUND:
-      break;
-  }
-  if (!this->conflict_(i, rec, this->records_, this->states_).empty())
-    return MigrateOutcome::INVALID;
-  return this->put(i, rec).empty() ? MigrateOutcome::MIGRATED : MigrateOutcome::STORAGE_ERROR;
 }
 
 void SlotStore::append_backup(std::string &body) {

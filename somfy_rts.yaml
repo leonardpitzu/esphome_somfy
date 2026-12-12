@@ -60,13 +60,3 @@ somfy:
     remote_transmitter: transmitter
     remote_receiver: receiver
     slots: 8                    # covers made on the web page; each needs a reboot to reach HA
-    # Moving from YAML covers (one release only): list every old cover once,
-    # flash, check the page, take a backup, then delete this block and flash again.
-    # migrate:
-    #   - slot: 0
-    #     label: "Patio Door"   # the old cover name keeps its HA entity
-    #     remote_code: 0x123456
-    #     storage_key: KeyDoor
-    #     open_duration: 40s
-    #     close_duration: 40s
-    #     remotes: [0xABCDEF]         # the old allowed_remotes

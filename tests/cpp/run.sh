@@ -4,7 +4,7 @@
 #   2. RX-sync animator, the dead-reckoning used to follow a physical remote
 #   3. RTS cover behaviour, incl. the physical-remote -> HA state sync
 #   4. slot record, its NVS blob and the v2 CSV backup codec
-#   5. slot store: migration, edits, backup and restore over a fake NVS
+#   5. slot store: records, edits, backup and restore over a fake NVS
 #   6. web-to-main-loop hand-off of the page routes
 #
 # No ESPHome toolchain needed; ./stubs provides the minimal ESPHome surface.

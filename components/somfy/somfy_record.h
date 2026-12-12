@@ -8,7 +8,7 @@
 // 2W) plus everything that used to live in YAML: the label (the entity name),
 // travel times, MY and tilt, and the physical remotes it follows.  The rolling
 // code is not in the record: the record names an NVS counter (namespace + key),
-// so a slot migrated from a YAML cover keeps writing the counter it always did.
+// so a slot moved over from a YAML cover keeps writing the counter it always did.
 //
 // The backup file keeps the header and the first five columns of the v2 file
 // the YAML covers wrote (kind,key,namespace,id,counter), so an old backup still

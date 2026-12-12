@@ -206,23 +206,6 @@ static uint32_t random_id() { return esp_random() & REMOTE_ID_MAX; }
 // Bank: codegen and boot
 // ===========================================================================
 
-void SomfySlotBank::add_migration(uint8_t slot, const char *label, uint32_t remote_code, const char *ns,
-                                  const char *key, uint32_t open_ms, uint32_t close_ms, uint8_t repeat_count,
-                                  std::vector<uint32_t> remotes) {
-  Migration m{slot, SlotRecord{}};
-  m.rec.protocol = SlotProtocol::RTS;
-  m.rec.remote_id = remote_code;
-  m.rec.label = label;
-  m.rec.counter_ns = ns;
-  m.rec.counter_key = key;
-  m.rec.open_ms = open_ms;
-  m.rec.close_ms = close_ms;
-  m.rec.repeat_count = repeat_count;
-  for (const uint32_t remote : remotes)
-    slot_add_remote(m.rec, remote);
-  this->migrations_.push_back(std::move(m));
-}
-
 void SomfySlotBank::create_slots() {
   if (this->store_ != nullptr)
     return;
@@ -237,22 +220,6 @@ void SomfySlotBank::create_slots() {
   this->store_ = std::make_unique<SlotStore>(this->nvs_, this->prefix_, this->iohc_, this->slot_count_);
   this->store_->load();
 
-  for (const auto &m : this->migrations_) {
-    const MigrateOutcome outcome = this->store_->migrate(m.slot, m.rec);
-    const char *name = migrate_outcome_name(outcome);
-    if (outcome == MigrateOutcome::MIGRATED || outcome == MigrateOutcome::ALREADY_DONE) {
-      ESP_LOGI(TAG, "Migrate slot %u (%s): %s", m.slot, m.rec.label.c_str(), name);
-    } else {
-      ESP_LOGE(TAG, "Migrate slot %u (%s): %s", m.slot, m.rec.label.c_str(), name);
-    }
-    char line[128];  // "slot NN " + label (31) + ": " + the longest outcome (63)
-    snprintf(line, sizeof(line), "slot %u %s: %s\n", m.slot, m.rec.label.c_str(), name);
-    this->migration_report_ += line;
-  }
-  // The YAML entries are only needed once; keep no copy around.
-  this->migrations_.clear();
-  this->migrations_.shrink_to_fit();
-
   this->entity_names_.resize(this->slot_count_);
   this->registered_.assign(this->slot_count_, false);
   for (uint8_t i = 0; i < this->slot_count_; i++) {
@@ -262,8 +229,8 @@ void SomfySlotBank::create_slots() {
     auto &buf = this->entity_names_[i];
     snprintf(buf.data(), buf.size(), "%s", this->store_->record(i).label.c_str());
     const uint32_t fields = static_cast<uint32_t>(this->device_class_index_) << ENTITY_FIELD_DC_SHIFT;
-    // Same object id hash as a YAML entity of this name: the HA entity and the
-    // saved position of a migrated cover carry over.
+    // Same object id hash as a YAML entity of this name: a slot labelled like
+    // an old YAML cover keeps its HA entity and saved position.
     App.register_cover(this->cover_(i), buf.data(), fnv1_hash_object_id(buf.data(), strlen(buf.data())), fields);
     this->registered_[i] = true;
   }
@@ -293,9 +260,6 @@ void SomfySlotBank::dump_config() {
                   rec.label.c_str(), rec.remote_id, rec.counter_ns.c_str(), rec.counter_key.c_str(),
                   static_cast<unsigned>(rec.remotes.size()));
   }
-  if (!this->migration_report_.empty()) {
-    ESP_LOGCONFIG(TAG, "  migration:\n%s", this->migration_report_.c_str());
-  }
 }
 
 // ===========================================================================
@@ -310,8 +274,6 @@ void SomfySlotBank::append_json(std::string &out) {
   out += this->iohc_ ? "true" : "false";
   json_field(out, "reboot_needed");
   out += this->reboot_needed_ ? "true" : "false";
-  json_field(out, "migration");
-  json_string(out, this->migration_report_);
   json_field(out, "slots");
   out += '[';
   for (uint8_t i = 0; i < this->slot_count_; i++) {

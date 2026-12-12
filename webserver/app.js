@@ -442,7 +442,6 @@
     document.getElementById("reboot-banner").classList.toggle("hidden", !slotsData.reboot_needed);
     slotsData.banks.forEach(function (bank) {
       if (slotsData.banks.length > 1) list.appendChild(el("h3", null, bank.bank.toUpperCase()));
-      if (bank.migration) list.appendChild(el("pre", null, "Migration:\n" + bank.migration));
       bank.slots.forEach(function (s) { list.appendChild(slotRow(bank, s)); });
       list.appendChild(heardList(bank));
     });

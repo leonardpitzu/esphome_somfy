@@ -2,15 +2,13 @@
 
 // Pure bookkeeping of one hub's remote slots: which slots hold a record, the
 // rules that keep them consistent (one id, one counter and one label per
-// slot), the one-time migration from YAML covers, and backup and restore.
+// slot), and backup and restore.
 // Storage is injected (SlotStorage), so tests/cpp runs all of it on the host
 // with a fake; the ESPHome glue in somfy_slots.* owns the covers and the radio.
 //
 // Safety rules, because a rolling code that moves backwards or a record that is
 // overwritten by accident can cost a re-pairing on a ladder:
 //  - a record that cannot be read is BROKEN and never rewritten automatically;
-//  - migration only fills an EMPTY slot, and only when the counter it points at
-//    already exists, so a typo in a storage key can never restart at code 1;
 //  - restore validates the whole file first and never moves a counter back.
 
 #include "somfy_record.h"
@@ -40,17 +38,6 @@ class SlotStorage {
 };
 
 enum class SlotState : uint8_t { EMPTY, USED, BROKEN };
-
-enum class MigrateOutcome : uint8_t {
-  MIGRATED,       ///< record written, pointing at the existing counter
-  ALREADY_DONE,   ///< the slot already holds this remote on this counter
-  SLOT_TAKEN,     ///< the slot holds something else (or is unreadable)
-  NO_COUNTER,     ///< the counter key does not exist: likely a typo
-  INVALID,        ///< the entry fails the record rules or clashes with another slot
-  STORAGE_ERROR,  ///< NVS read or write failed
-};
-
-const char *migrate_outcome_name(MigrateOutcome outcome);
 
 /// What a restore wrote, for the message on the page.
 struct RestoreCounts {
@@ -88,9 +75,6 @@ class SlotStore {
   /// A free id: 24-bit, non-zero, not the broadcast id, not used by a slot.
   /// 0 when `rng` keeps returning taken ids.
   uint32_t fresh_remote_id(const std::function<uint32_t()> &rng) const;
-
-  /// One-time migration of a YAML cover into slot i.
-  MigrateOutcome migrate(uint8_t i, const SlotRecord &rec);
 
   /// Append a row per used slot, with its counter (empty when unreadable).
   void append_backup(std::string &body);

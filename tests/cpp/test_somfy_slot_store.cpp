@@ -1,7 +1,7 @@
 // Host-side tests for the slot store (somfy_slot_store.h) with a fake NVS.
 //
-// The store decides what reaches flash: the one-time migration of YAML covers
-// whose rolling codes are far advanced, every edit on the page, and restores.
+// The store decides what reaches flash: records whose rolling codes are far
+// advanced (moved over from YAML covers), every edit on the page, and restores.
 // The rules under test are the ones that protect a paired motor: a counter is
 // never restarted or moved back, an unreadable record is never overwritten
 // automatically, and two slots never share an id, a counter or a label.
@@ -87,46 +87,29 @@ SlotRecord legacy(uint32_t id, const char *label, const char *key) {
   return r;
 }
 
-void test_migration() {
-  std::printf("migration\n");
+void test_records_on_existing_counters() {
+  std::printf("records on existing counters\n");
   FakeStorage nvs;
   nvs.counters["somfy/KeyA"] = 1234;
   nvs.counters["somfy/KeyB"] = 4321;
   SlotStore store(nvs, 'r', false, 8);
   store.load();
-  const SlotRecord a = legacy(0x0A0001, "Shade A", "KeyA");
-  check(store.migrate(0, a) == MigrateOutcome::MIGRATED, "empty slot with an existing counter migrates");
+  check(store.put(0, legacy(0x0A0001, "Shade A", "KeyA")).empty(), "record on an existing counter stored");
   check(store.state(0) == SlotState::USED && store.record(0).counter_key == "KeyA", "record points at the old key");
-  check(nvs.counters["somfy/KeyA"] == 1234, "counter untouched by migration");
-  check(store.migrate(0, a) == MigrateOutcome::ALREADY_DONE, "second boot: already migrated");
-  const int writes = nvs.record_writes;
-  store.migrate(0, a);
-  check(nvs.record_writes == writes, "already migrated writes nothing");
-  check(store.migrate(0, legacy(0x0A0002, "Shade B", "KeyB")) == MigrateOutcome::SLOT_TAKEN,
-        "a different remote never overwrites a used slot");
-  check(store.migrate(1, legacy(0x0A0002, "Shade B", "KeyTypo")) == MigrateOutcome::NO_COUNTER &&
-            store.state(1) == SlotState::EMPTY,
-        "a missing counter key (typo) writes nothing");
-  check(store.migrate(1, legacy(0x0A0001, "Shade B", "KeyB")) == MigrateOutcome::INVALID,
+  check(nvs.counters["somfy/KeyA"] == 1234, "storing a record leaves the counter alone");
+  check(!store.put(1, legacy(0x0A0001, "Shade B", "KeyB")).empty() && store.state(1) == SlotState::EMPTY,
         "an id already used by another slot is refused");
-  check(store.migrate(1, legacy(0x0A0002, "Shade A", "KeyB")) == MigrateOutcome::INVALID,
-        "a label already used is refused");
+  check(!store.put(1, legacy(0x0A0002, "Shade A", "KeyB")).empty(), "a label already used is refused");
   SlotRecord bad = legacy(0x0A0002, "Shade B", "KeyB");
   bad.repeat_count = 0;
-  check(store.migrate(1, bad) == MigrateOutcome::INVALID, "an invalid entry is refused");
-  nvs.fail_counter_reads = true;
-  check(store.migrate(1, legacy(0x0A0002, "Shade B", "KeyB")) == MigrateOutcome::STORAGE_ERROR,
-        "unreadable NVS writes nothing");
-  nvs.fail_counter_reads = false;
-  check(store.migrate(1, legacy(0x0A0002, "Shade B", "KeyB")) == MigrateOutcome::MIGRATED, "second shade migrates");
+  check(!store.put(1, bad).empty(), "an invalid record is refused");
+  check(store.put(1, legacy(0x0A0002, "Shade B", "KeyB")).empty(), "second shade stored");
 
   SlotStore after(nvs, 'r', false, 8);
   after.load();
   check(after.state(0) == SlotState::USED && after.state(1) == SlotState::USED &&
             after.record(1).remotes == legacy(0, "", "").remotes,
         "records survive a reboot");
-  check(after.migrate(1, legacy(0x0A0002, "Shade B", "KeyB")) == MigrateOutcome::ALREADY_DONE,
-        "migration after reboot is a no-op");
 }
 
 void test_broken_records() {
@@ -137,9 +120,6 @@ void test_broken_records() {
   SlotStore store(nvs, 'r', false, 4);
   store.load();
   check(store.state(2) == SlotState::BROKEN, "garbage loads as BROKEN");
-  check(store.migrate(2, legacy(0x0A0001, "A", "KeyA")) == MigrateOutcome::SLOT_TAKEN &&
-            nvs.records["rs02"].size() == 3,
-        "migration never overwrites a broken record");
   SlotRecord io = legacy(0x0A0005, "IO", "ic00");
   io.protocol = SlotProtocol::IOHC_1W;
   io.key[0] = 1;
@@ -216,7 +196,7 @@ void test_backup_restore() {
   nvs.counters["somfy/KeyA"] = 1234;
   SlotStore store(nvs, 'r', false, 8);
   store.load();
-  store.migrate(0, legacy(0x0A0001, "A", "KeyA"));
+  store.put(0, legacy(0x0A0001, "A", "KeyA"));
   std::string body = somfy_backup_header();
   store.append_backup(body);
   check(body.find("slot,KeyA,somfy,0A0001,1234,rts,0,A,") != std::string::npos, "backup row carries the counter");
@@ -238,7 +218,7 @@ void test_backup_restore() {
   fresh.apply_restore(file, counts, error);
   check(wiped.counters["somfy/KeyA"] == 1500, "restore never lowers a counter");
 
-  // A YAML-era backup (counter rows only) seeds the migrated slot.
+  // A YAML-era backup (counter rows only) seeds the slot on that counter.
   BackupFile old;
   check(parse("rts,KeyA,somfy,0A0001,1600\nrts,KeyZ,somfy,0A0009,5\n", old), "old counter rows parse");
   check(fresh.matches_counter(old, old.counters[0]) && !fresh.matches_counter(old, old.counters[1]),
@@ -269,7 +249,7 @@ void test_backup_restore() {
 }  // namespace
 
 int main() {
-  test_migration();
+  test_records_on_existing_counters();
   test_broken_records();
   test_edits();
   test_fresh_ids();

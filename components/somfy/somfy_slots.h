@@ -63,10 +63,7 @@ class SomfySlotBank : public Component {
   // ----- codegen -----
   void set_slot_count(uint8_t count) { this->slot_count_ = count; }
   void set_device_class_index(uint8_t index) { this->device_class_index_ = index; }
-  /// Temporary: a YAML cover to move into slot `slot` on boot (see migrate:).
-  void add_migration(uint8_t slot, const char *label, uint32_t remote_code, const char *ns, const char *key,
-                     uint32_t open_ms, uint32_t close_ms, uint8_t repeat_count, std::vector<uint32_t> remotes);
-  /// Load the records, run the migration, build the covers and register the
+  /// Load the records, build the covers and register the
   /// used ones.  Called from the generated setup(), before App.setup().
   void create_slots();
 
@@ -114,12 +111,6 @@ class SomfySlotBank : public Component {
   uint8_t device_class_index_{0};
   NvsSlotStorage nvs_;
   std::unique_ptr<SlotStore> store_;
-  struct Migration {
-    uint8_t slot;
-    SlotRecord rec;
-  };
-  std::vector<Migration> migrations_;
-  std::string migration_report_;
   /// Entity names fixed at boot; the cover keeps a pointer to its buffer.
   std::vector<std::array<char, SLOT_LABEL_MAX + 1>> entity_names_;
   std::vector<bool> registered_;

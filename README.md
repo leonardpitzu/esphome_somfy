@@ -17,8 +17,8 @@ Two protocols are supported:
 > [!IMPORTANT]
 > Breaking change: the YAML `platform: somfy` covers, their `prog_button`/`my_button`/`detected_remote`
 > entities and the `somfy_iohc_manager` component (with its Home Assistant actions and encrypted HA backup)
-> are gone. RTS covers move into slots with a one-time [`migrate:`](#moving-from-yaml-covers) block that
-> keeps their rolling codes and Home Assistant entities. The last release with YAML covers is the tag
+> are gone; covers are now slots made on the node's web page (see
+> [Moving from YAML covers](#moving-from-yaml-covers)). The last release with YAML covers is the tag
 > `yaml-covers-final`.
 
 ## Architecture
@@ -181,7 +181,6 @@ One node may carry both hubs (two radios); each gets its own slots and both show
 | `remote_receiver` | no, RTS | ESPHome `remote_receiver` ID (follow physical remotes, list heard remotes) |
 | `cc1101_id` | iohc only | ESPHome `cc1101` component ID |
 | `slots` | no | Cover places, 0 to 32 (default 8). Each reserves one cover entity at compile time; `0` builds a radio-only hub with no page |
-| `migrate` | no, RTS | Temporary: YAML covers to move into slots on boot, see [Moving from YAML covers](#moving-from-yaml-covers) |
 
 ---
 
@@ -189,17 +188,48 @@ One node may carry both hubs (two radios); each gets its own slots and both show
 
 Open the node's address in a browser. Besides the live entities, the **Remotes** card lists every slot.
 
+A slot holds two different kinds of remote, and the page keeps them apart:
+
+- The slot's **remote id** is the node's **own virtual remote**: the one it transmits as and that you pair
+  with the motor (PROG). Leave it blank and the node picks a free one.
+- **Linked remotes** are your **physical** remotes. The node only listens to them: a press on a linked
+  remote moves the slot's position estimate in Home Assistant, so it stays right when someone uses the
+  wall remote. Linking sends nothing over the radio and changes nothing on the motor.
+
+> [!CAUTION]
+> Never type a physical remote's id (from *Heard*) as a slot's remote id. The node would transmit as that
+> remote with its own counter; the motor then sees the real remote's codes as old and ignores them, and the
+> physical remote stops working until it is resynced or paired again.
+
+### Adding a shutter, step by step
+
+1. **New remote** on an empty slot: the label (the Home Assistant entity name) and the open and close times
+   (see [Adding shutters safely](#adding-shutters-safely) for timing). Leave the remote id and the counter
+   blank: a new virtual remote starts at code 1. Save.
+2. **Pair it**: put the motor in programming mode with a remote that already controls it (hold its PROG
+   button until the motor jogs), then press **PROG** on the slot within the window. The motor jogs again to
+   confirm. Try Open, Stop and Close on the slot.
+3. **Link the physical remote** (optional, RTS needs `remote_receiver`): press any button on it. It shows
+   up under *Heard* with its id and the command. Pick the slot in that row and press **Link** (or **Edit**
+   the slot and add the id there). Press the remote again: the slot's position now follows it.
+4. **Reboot** from the banner, so Home Assistant gets the new entity.
+5. **Backup**: download a fresh backup (see [Backup and restore](#backup-and-restore)).
+
+### What each control does
+
 - **New remote** on an empty slot: a label (the Home Assistant entity name), open and close times, the
-  repeat count and, optionally, the remote id (blank generates a free one) and the starting counter. For
-  iohc, pick 1W or 2W; a 1W slot gets a fresh random key, a 2W slot needs the system key and the motor's
-  node id.
+  repeat count and, optionally, the remote id and the starting counter. Blank id generates a free one;
+  blank counter starts at 1. Fill both in only to carry over a virtual remote the motor already knows
+  (see [Moving from YAML covers](#moving-from-yaml-covers)). For iohc, pick 1W or 2W; a 1W slot gets a
+  fresh random key, a 2W slot needs the system key and the motor's node id.
 - **PROG** pairs the slot with a motor, like a new remote: put the motor in programming mode with an
   already paired remote (hold its PROG button until the motor jogs), then press PROG on the page within
   the window. The motor jogs again to confirm.
-- **Learning physical remotes**: press a button on the remote; it appears under *Heard* with its id and
-  command. Pick a slot and press **Link**. From then on a press on that remote moves the slot's position
-  estimate in Home Assistant. One remote may be linked to several slots (a group remote), and a slot takes
-  up to 8 remotes. Remove a link with the x on its chip.
+- **Heard** lists the remotes the node received lately, with id, command and age; the node's own virtual
+  remotes are left out. **Link** attaches the heard remote to the chosen slot: from then on a press on it
+  moves that slot's position estimate in Home Assistant. Nothing is transmitted. One remote may be linked
+  to several slots (a group remote), and a slot takes up to 8 remotes; a slot with none follows no remote.
+  Remove a link with the x on its chip.
 - **Edit** changes the label, times, repeat count, MY position (iohc) and the counter. Moving the counter
   by hand resyncs a remote without pairing again; the motor ignores codes it has already seen, so move it
   back only to undo a mistake.
@@ -220,38 +250,19 @@ entity id and its saved position.
 
 ## Moving from YAML covers
 
-Nodes built with YAML RTS covers move them into slots once, without pairing again. Add a `migrate:` block
-to the RTS hub with one entry per old cover, flash, and check the page: every entry is reported as
-`migrated` (later boots say `already migrated`) and its counter is shown at the value the old cover left.
+A YAML RTS cover is a virtual remote the motor already knows, so it moves into a slot without pairing
+again. Before flashing, download a backup from the old firmware's page (or note each cover's counter from
+its log). Then, for each old cover, make a **New remote** with:
 
-```yaml
-somfy:
-  - id: rts_radio
-    type: rts
-    remote_transmitter: transmitter
-    remote_receiver: receiver
-    slots: 8
-    migrate:
-      - slot: 0
-        label: "Patio Door"   # the old cover's name: keeps its HA entity and position
-        remote_code: 0x123456       # the old remote_code
-        storage_key: KeyDoor        # the old storage_key (storage_namespace defaults to somfy)
-        open_duration: 40s
-        close_duration: 40s
-        repeat_command_count: 4     # optional, default 4
-        remotes: [0xABCDEF]         # the old allowed_remotes
-```
+- the label set to the old cover's name: the Home Assistant entity id and saved position carry over;
+- the remote id set to the old `remote_code` (this is the node's own virtual remote, not a physical one);
+- the counter set to the old cover's counter from the backup, plus a few for safety (the motor accepts
+  codes ahead of the last one it saw, within its window, but never older ones);
+- the old open and close times and repeat count.
 
-- The slot points at the **existing** counter (`storage_namespace`/`storage_key`); nothing is copied and
-  the counter is never reset.
-- An entry whose counter key does not exist in NVS (a typo) is refused and nothing is written. So is an
-  entry for a slot that already holds a different remote.
-- Before flashing, download a backup from the old firmware's page if it has one. After checking every
-  cover and remote, take a fresh backup, delete the `migrate:` block and flash again. The block is
-  temporary and will be removed from the component.
-- An old cover with no `allowed_remotes` followed any remote; a slot follows only its linked ones. List
-  the remotes, or link them on the page afterwards.
-- The old `prog_button`/`detected_remote` entities disappear from Home Assistant; remove them there.
+Then link the old `allowed_remotes` under *Heard* and reboot. Skip PROG: the motor already knows the
+remote. An old cover with no `allowed_remotes` followed any remote; a slot follows only its linked ones. The
+old `prog_button`/`detected_remote` entities disappear from Home Assistant; remove them there.
 
 ---
 
