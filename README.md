@@ -408,6 +408,10 @@ bash tests/cpp/run.sh                                     # host-side C++ suites
 esphome compile tests/fixtures/test_rts_rx.yaml           # firmware build (also test_rts_tx_only, test_iohc_1w, test_rts_iohc_arduino)
 ```
 
+Background: [docs/slots-design.md](docs/slots-design.md) records why covers became slots and where the
+build differs from that design; [docs/iohc-venetian-tilt-discovery.md](docs/iohc-venetian-tilt-discovery.md)
+the iohc Venetian protocol findings.
+
 ## Credits
 
 This project builds on prior work:

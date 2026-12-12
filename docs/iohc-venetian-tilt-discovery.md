@@ -24,7 +24,7 @@ One wheel detent sends one complete frame pair. No release event was observed
 for either wheel direction. Multiple deliberately separated detents advanced
 the rolling sequence and reproduced the same clear payloads.
 
-Larger wheel rolls encode a signed magnitude in bytes 5–6 of the leading
+Larger wheel rolls encode a signed magnitude in bytes 5-6 of the leading
 extended `D200` payload. The neutral centre is `0xCCE8`, and each raw magnitude
 unit is `0x0046` away from that centre. Captures included `0xCC5C` (two raw
 units counterclockwise), `0xCDBA` (three clockwise), and `0xD0D0` (about
@@ -80,7 +80,7 @@ complete native MY sequence shown above.
   requested detents, and does not resume the interrupted height movement.
 - A native MY recall uses the same temporary lift attitude while travelling,
   then the motor restores its saved MY slat attitude at the destination. The
-  manager therefore stores a separate MY tilt step, measured clockwise from
+  slot therefore stores a separate MY tilt step, measured clockwise from
   the counterclockwise endpoint, so the estimated tilt state can follow the
   physical motor without sending corrective wheel commands.
 - The tested installation used eight effective steps and a saved MY tilt at
@@ -124,13 +124,13 @@ reported as seven estimated effective steps rather than one.
 ## Receiver note
 
 The discovery build first obtained reliable close-range captures near
-`868.961 MHz`, with valid energy roughly 9.5–12.7 kHz above the nominal
+`868.961 MHz`, with valid energy roughly 9.5-12.7 kHz above the nominal
 `868.950 MHz`. This is a per-radio calibration observation, not a
 protocol-frequency change; production remains on the configured 1W frequency.
 
 Several apparently reasonable production settings failed at the remote's
-normal location. A 35-byte FIFO window—the encoded size of the longest ordinary
-application frame—did not let real Situo presses complete. A fixed absolute
+normal location. A 35-byte FIFO window (the encoded size of the longest ordinary
+application frame) did not let real Situo presses complete. A fixed absolute
 carrier threshold and stricter 30/32 sync also rejected useful weak bursts.
 Removing carrier qualification recovered frames but left reception vulnerable
 to noise matches.
@@ -159,24 +159,16 @@ distinct group controller identity. That identity differs from the source used
 by an individual channel; its exact value is installation-specific and is not
 published here.
 
-The manager models these identities as receive-only many-to-many aliases. One
-physical group may update any number of managed shutters, and one shutter may
-belong to several overlapping groups. Alias membership refers to permanent
-controller node identities rather than mutable slot numbers, so it survives
-slot moves and swaps. The records are persisted separately from paired
-controller identities and rolling-code storage.
-
-Discovery accepts only a broadcast OPEN or CLOSE and stages the source until a
-caller confirms the target shutters. Setting or deleting the alias only
-refreshes receive filters: it sends no RF, uses no PROG action, consumes no
-motor pairing slot, and never changes a transmitter's rolling-code stream.
-Hardware testing confirmed that an All-channels DOWN followed by MY was
-accepted for an assigned shutter and that the alias remained active after an
-ESP reboot.
+The component treats such a group identity like any other physical remote: it
+is linked to each shutter's slot on the web page (pick it under *Heard*, then
+**Link**). One group may be linked to any number of slots, and one slot may
+follow several overlapping groups. Linking only changes what the receiver
+follows: it sends no RF, uses no PROG action, consumes no motor pairing slot,
+and never changes a transmitter's rolling-code stream. Hardware testing (on the
+earlier firmware, which kept these groups outside the slots) confirmed that an
+All-channels DOWN followed by MY was accepted for an assigned shutter and that
+the group membership survived an ESP reboot.
 
 All-channels wheel control was also hardware verified. Four clockwise detents
 physically tilted both assigned Venetian blinds and were decoded as four tilt
-actions without false STOP/MY events. When a physical group targets several
-managed shutters, the manager publishes one status event containing the full
-slot list. This avoids native-API coalescing of back-to-back text-sensor states
-and lets every Home Assistant diagnostic sensor observe the same user action.
+actions without false STOP/MY events.
