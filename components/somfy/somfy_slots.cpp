@@ -54,8 +54,9 @@ SlotStorage::Read NvsSlotStorage::load_record(const std::string &name, std::vect
   }
   nvs_close(handle);
   if (err != ESP_OK) {
-    if (err != ESP_ERR_NVS_NOT_FOUND)
+    if (err != ESP_ERR_NVS_NOT_FOUND) {
       ESP_LOGE(TAG, "Reading record %s failed: %s", name.c_str(), esp_err_to_name(err));
+    }
     return read_error(err);
   }
   return Read::FOUND;
@@ -70,8 +71,9 @@ bool NvsSlotStorage::save_record(const std::string &name, const std::vector<uint
       err = nvs_commit(handle);
     nvs_close(handle);
   }
-  if (err != ESP_OK)
+  if (err != ESP_OK) {
     ESP_LOGE(TAG, "Writing record %s failed: %s", name.c_str(), esp_err_to_name(err));
+  }
   return err == ESP_OK;
 }
 
@@ -86,8 +88,9 @@ bool NvsSlotStorage::erase_record(const std::string &name) {
       err = nvs_commit(handle);
     nvs_close(handle);
   }
-  if (err != ESP_OK)
+  if (err != ESP_OK) {
     ESP_LOGE(TAG, "Erasing record %s failed: %s", name.c_str(), esp_err_to_name(err));
+  }
   return err == ESP_OK;
 }
 
@@ -98,8 +101,9 @@ SlotStorage::Read NvsSlotStorage::peek_counter(const std::string &ns, const std:
     return read_error(err);
   err = nvs_get_u16(handle, key.c_str(), &next);
   nvs_close(handle);
-  if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+  if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
     ESP_LOGE(TAG, "Reading counter %s/%s failed: %s", ns.c_str(), key.c_str(), esp_err_to_name(err));
+  }
   return err == ESP_OK ? Read::FOUND : read_error(err);
 }
 
@@ -112,8 +116,9 @@ bool NvsSlotStorage::seed_counter(const std::string &ns, const std::string &key,
       err = nvs_commit(handle);
     nvs_close(handle);
   }
-  if (err != ESP_OK)
+  if (err != ESP_OK) {
     ESP_LOGE(TAG, "Writing counter %s/%s failed: %s", ns.c_str(), key.c_str(), esp_err_to_name(err));
+  }
   return err == ESP_OK;
 }
 
@@ -225,8 +230,9 @@ void SomfySlotBank::create_slots() {
   // ESP_OK.  Anything else means the partition is unusable: never erase it
   // here, the rolling codes live there.
   const esp_err_t init = nvs_flash_init();
-  if (init != ESP_OK)
+  if (init != ESP_OK) {
     ESP_LOGE(TAG, "nvs_flash_init: %s", esp_err_to_name(init));
+  }
 
   this->store_ = std::make_unique<SlotStore>(this->nvs_, this->prefix_, this->iohc_, this->slot_count_);
   this->store_->load();
