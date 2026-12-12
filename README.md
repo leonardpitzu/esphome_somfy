@@ -206,6 +206,12 @@ Open the node's address in a browser. Besides the live entities, the **Remotes**
 - **Delete** frees the slot. Its counter stays in NVS, so a slot made there later never replays old codes.
 - Open, Stop, Close (and MY for iohc) test a slot directly.
 
+The page offers as many slots as the hub's `slots:` (default 8, at most 32 per hub). The number is fixed
+at compile time, because each slot reserves one cover entity: for more, raise it and flash again. Lowering
+it hides the slots above the new number without erasing them; their records and counters stay in NVS and
+come back when it is raised again. While hidden they are not checked for clashes, so don't reuse their
+remote ids meanwhile.
+
 Radio-side changes act at once. A new, renamed or deleted slot reaches Home Assistant only after a reboot:
 the page shows a banner with a **Reboot** button. A label equal to an existing entity name keeps that
 entity id and its saved position.
