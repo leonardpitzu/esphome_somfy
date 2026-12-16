@@ -13,13 +13,14 @@ import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
 from esphome.components import (
+    cover,
     remote_base,
     remote_receiver,
     remote_transmitter,
     web_server_base,
 )
 from esphome.const import CONF_ID, CONF_TYPE, PLATFORM_ESP32
-from esphome.core import CORE
+from esphome.core import CORE, ID, app_lists
 from esphome.core.entity_helpers import register_device_class
 
 CODEOWNERS = ["@LeonardPitzu"]
@@ -36,6 +37,8 @@ SomfyRtsHub = somfy_ns.class_("SomfyRtsHub", cg.Component)
 SomfyIohcHub = somfy_ns.class_("SomfyIohcHub", cg.Component)
 SomfyRtsSlots = somfy_ns.class_("SomfyRtsSlots", cg.Component)
 SomfyIohcSlots = somfy_ns.class_("SomfyIohcSlots", cg.Component)
+SomfyCover = somfy_ns.class_("SomfyCover", cover.Cover, cg.Component)
+SomfyIohcCover = somfy_ns.class_("SomfyIohcCover", cover.Cover, cg.Component)
 SomfyWeb = somfy_ns.class_("SomfyWeb", cg.Component)
 
 CONF_REMOTE_TRANSMITTER = "remote_transmitter"
@@ -156,17 +159,26 @@ async def _web(config):
     return web
 
 
-async def _slots_to_code(config, hub):
+async def _slots_to_code(config, hub, cover_class):
     cg.add_define("USE_SOMFY_SLOTS")
     bank = cg.new_Pvariable(config[CONF_SLOTS_ID])
     await cg.register_component(bank, {})
     cg.add(bank.set_hub(hub))
     cg.add(bank.set_slot_count(config[CONF_SLOTS]))
     cg.add(bank.set_device_class_index(register_device_class("shutter")))
-    # Slot covers are registered during the generated setup(), before
-    # App.setup(); reserve their entity places here.
-    for _ in range(config[CONF_SLOTS]):
-        CORE.register_platform_component("cover", bank)
+    # ESPHome 2026.12+ builds the entity lists at codegen, so every slot gets
+    # its cover here; create_slots() names the used ones from NVS at boot and
+    # hides the rest.
+    for i in range(config[CONF_SLOTS]):
+        cover_id = ID(
+            f"{config[CONF_SLOTS_ID].id}_cover_{i}",
+            is_declaration=True,
+            type=cover_class,
+        )
+        slot_cover = cg.new_Pvariable(cover_id)
+        app_lists.add_entity("cover", slot_cover)
+        CORE.register_platform_component("cover", slot_cover)
+        cg.add(bank.add_cover(slot_cover))
     cg.add(bank.create_slots())
     web = await _web(config)
     cg.add(web.add_bank(bank))
@@ -197,4 +209,5 @@ async def to_code(config):
         cg.add(var.set_frequency_1w(config[CONF_FREQUENCY_1W]))
 
     if config[CONF_SLOTS] > 0:
-        await _slots_to_code(config, var)
+        cover_class = SomfyCover if typ == TYPE_RTS else SomfyIohcCover
+        await _slots_to_code(config, var, cover_class)

@@ -15,7 +15,7 @@ logger:
   level: INFO
 
 esphome:
-  min_version: 2026.11.0
+  min_version: 2026.12.0
   comment: $devicelabel
 
 esp32:

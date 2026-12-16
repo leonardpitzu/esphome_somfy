@@ -67,7 +67,7 @@ module has the same 8-pin header.
 
 ## Installation
 
-Requires ESPHome 2026.11.0 or newer.
+Requires ESPHome 2026.12.0 or newer.
 
 ```yaml
 external_components:
@@ -353,7 +353,7 @@ diagnostic material.
 
 ### Requirements
 
-- ESPHome 2026.11.0+ with the native `cc1101` component in packet mode
+- ESPHome 2026.12.0+ with the native `cc1101` component in packet mode
 - The **system key** (per-installation AES-128 key) - obtained during initial pairing or from a paired controller backup
 - The actuator's **node address** (3-byte, e.g. `0xABCDEF`)
 

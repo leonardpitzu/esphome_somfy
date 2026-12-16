@@ -12,12 +12,14 @@
 #include "esphome/components/logger/logger.h"
 #include "esphome/components/remote_transmitter/remote_transmitter.h"
 #include "esphome/core/application.h"
+#include "esphome/core/entity_base.h"
 #include "esphome/core/helpers.h"
 
 #include <esp_random.h>
 #include <nvs.h>
 #include <nvs_flash.h>
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -202,16 +204,29 @@ struct Boot {
   remote_transmitter::RemoteTransmitterComponent tx;
   TestHub hub;
   TestBank bank;
+  /// The slot covers codegen declares.
+  std::array<somfy::SomfyCover, SLOT_COUNT> covers;
 
   Boot() {
-    App.covers.clear();
     this->hub.set_remote_transmitter(&this->tx);
     this->hub.setup();
     this->bank.set_hub(&this->hub);
+    for (auto &c : this->covers)
+      this->bank.add_cover(&c);
     this->bank.set_slot_count(SLOT_COUNT);
     this->bank.set_device_class_index(SHUTTER_DC);
     this->bank.create_slots();
     this->bank.setup();
+  }
+
+  /// The slot covers configured as visible entities (named, not internal).
+  std::vector<const somfy::SomfyCover *> exposed() const {
+    std::vector<const somfy::SomfyCover *> out;
+    for (const auto &c : this->covers) {
+      if (c.entity_name != nullptr && (c.entity_fields & (1U << ENTITY_FIELD_INTERNAL_SHIFT)) == 0)
+        out.push_back(&c);
+    }
+    return out;
   }
 
   std::string act(const char *action, uint8_t slot, const Params &p = {}) {
@@ -281,13 +296,18 @@ static void test_boot_from_nvs() {
   check(counter("somfy", "KeyA") == LIVE_COUNTER, "boot leaves the counter alone");
   check(boot.bank.store().state(1) == SlotState::EMPTY, "other slots empty");
 
-  check(App.covers.size() == 1, "only the used slot is registered");
-  if (!App.covers.empty()) {
-    const auto &reg = App.covers[0];
-    check(std::strcmp(reg.name, LABEL) == 0, "entity name is the label");
-    check(reg.hash == fnv1_hash_object_id(LABEL, std::strlen(LABEL)), "object id hash matches a YAML cover");
-    check(reg.fields == SHUTTER_DC, "device class carried in the entity fields");
-    check(reg.obj == boot.bank.cover(0), "registered object is the slot's cover");
+  bool all_configured = true;
+  for (const auto &c : boot.covers)
+    all_configured = all_configured && c.entity_name != nullptr;
+  check(all_configured, "every slot's cover is configured");
+  const auto exposed = boot.exposed();
+  check(exposed.size() == 1, "only the used slot is exposed");
+  if (!exposed.empty()) {
+    const auto *c = exposed[0];
+    check(std::strcmp(c->entity_name, LABEL) == 0, "entity name is the label");
+    check(c->entity_key == fnv1_hash_object_id(LABEL, std::strlen(LABEL)), "object id hash matches a YAML cover");
+    check(c->entity_fields == SHUTTER_DC, "device class carried in the entity fields");
+    check(c == boot.bank.cover(0), "exposed object is the slot's cover");
   }
   check(contains(boot.json(), "\"counter\":1000"), "page shows the live counter");
 }
@@ -301,7 +321,7 @@ static void test_reboot_writes_nothing() {
   Boot second;
   check(g_nvs.blobs["somfy_slots/rs00"] == blob, "record unchanged");
   check(counter("somfy", "KeyA") == LIVE_COUNTER, "counter unchanged");
-  check(App.covers.size() == 1, "still registered");
+  check(second.exposed().size() == 1, "still exposed");
 }
 
 /// Commands from HA and the page send on the slot's own counter only.
@@ -416,7 +436,7 @@ static void test_broken_record() {
   g_nvs.blobs["somfy_slots/rs03"] = {0x00, 0x01, 0x02};
   Boot boot;
   check(boot.bank.store().state(3) == SlotState::BROKEN, "garbage record is broken");
-  check(App.covers.empty(), "broken slot not registered");
+  check(boot.exposed().empty(), "broken slot not exposed");
   check(boot.act("open", 3) == "slot is not in use", "broken slot refuses commands");
   check(boot.act("delete", 3).empty(), "broken slot can be deleted");
   check(g_nvs.blobs.count("somfy_slots/rs03") == 0, "record erased");

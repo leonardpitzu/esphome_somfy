@@ -223,15 +223,19 @@ void SomfySlotBank::create_slots() {
   this->entity_names_.resize(this->slot_count_);
   this->registered_.assign(this->slot_count_, false);
   for (uint8_t i = 0; i < this->slot_count_; i++) {
-    this->make_cover_(i);
-    if (this->store_->state(i) != SlotState::USED)
-      continue;
-    auto &buf = this->entity_names_[i];
-    snprintf(buf.data(), buf.size(), "%s", this->store_->record(i).label.c_str());
+    this->prepare_cover_(i);
     const uint32_t fields = static_cast<uint32_t>(this->device_class_index_) << ENTITY_FIELD_DC_SHIFT;
+    auto &buf = this->entity_names_[i];
+    if (this->store_->state(i) != SlotState::USED) {
+      // Every slot's cover is in the entity list (codegen); an unused one stays
+      // internal, so HA and the web UI never see it.
+      this->cover_(i)->configure_slot_entity(buf.data(), 0, fields | (1U << ENTITY_FIELD_INTERNAL_SHIFT));
+      continue;
+    }
+    snprintf(buf.data(), buf.size(), "%s", this->store_->record(i).label.c_str());
     // Same object id hash as a YAML entity of this name: a slot labelled like
     // an old YAML cover keeps its HA entity and saved position.
-    App.register_cover(this->cover_(i), buf.data(), fnv1_hash_object_id(buf.data(), strlen(buf.data())), fields);
+    this->cover_(i)->configure_slot_entity(buf.data(), fnv1_hash_object_id(buf.data(), strlen(buf.data())), fields);
     this->registered_[i] = true;
   }
 }
@@ -566,13 +570,11 @@ void SomfyRtsSlots::setup() {
   SomfySlotBank::setup();
 }
 
-void SomfyRtsSlots::make_cover_(uint8_t i) {
-  (void) i;
-  auto cover = std::make_unique<SomfyCover>();
+void SomfyRtsSlots::prepare_cover_(uint8_t i) {
+  SomfyCover *cover = this->covers_[i];
   cover->set_hub(this->hub_);
   cover->set_enabled(false);
   cover->set_initial_rolling_code(INITIAL_ROLLING_CODE);
-  this->covers_.push_back(std::move(cover));
 }
 
 void SomfyRtsSlots::apply_(uint8_t i) {
@@ -638,8 +640,8 @@ void SomfyIohcSlots::setup() {
   SomfySlotBank::setup();
 }
 
-void SomfyIohcSlots::make_cover_(uint8_t i) {
-  auto cover = std::make_unique<SomfyIohcCover>();
+void SomfyIohcSlots::prepare_cover_(uint8_t i) {
+  SomfyIohcCover *cover = this->covers_[i];
   cover->set_hub(this->hub_);
   cover->set_mode(IohcMode::MODE_1W);
   cover->set_runtime_enabled(false);
@@ -648,7 +650,6 @@ void SomfyIohcSlots::make_cover_(uint8_t i) {
   cover->set_storage_namespace(SlotStore::NAMESPACE);
   cover->set_storage_key(this->store_->default_counter_key(i).c_str());
   cover->set_initial_rolling_code(INITIAL_ROLLING_CODE);
-  this->covers_.push_back(std::move(cover));
 }
 
 void SomfyIohcSlots::apply_(uint8_t i) {

@@ -63,8 +63,8 @@ class SomfySlotBank : public Component {
   // ----- codegen -----
   void set_slot_count(uint8_t count) { this->slot_count_ = count; }
   void set_device_class_index(uint8_t index) { this->device_class_index_ = index; }
-  /// Load the records, build the covers and register the
-  /// used ones.  Called from the generated setup(), before App.setup().
+  /// Load the records, prepare the covers, name the used ones and hide the
+  /// rest.  Called from the generated setup(), before App.setup().
   void create_slots();
 
   void setup() override;
@@ -86,8 +86,9 @@ class SomfySlotBank : public Component {
 
  protected:
   // ----- protocol side -----
-  virtual void make_cover_(uint8_t i) = 0;
-  virtual cover::Cover *cover_(uint8_t i) = 0;
+  /// Give the codegen'd cover of slot i its hub and placeholder state.
+  virtual void prepare_cover_(uint8_t i) = 0;
+  virtual SomfyTimeBasedCover *cover_(uint8_t i) = 0;
   virtual void cover_setup_(uint8_t i) = 0;
   virtual void cover_loop_(uint8_t i) = 0;
   /// Configure cover i from its record, or disable it when the slot is not used.
@@ -124,11 +125,13 @@ class SomfyRtsSlots : public SomfySlotBank {
  public:
   SomfyRtsSlots() : SomfySlotBank('r', false, "rts") {}
   void set_hub(SomfyRtsHub *hub) { this->hub_ = hub; }
+  /// One per slot, in slot order; codegen puts them in the entity list.
+  void add_cover(SomfyCover *cover) { this->covers_.push_back(cover); }
   void setup() override;
 
  protected:
-  void make_cover_(uint8_t i) override;
-  cover::Cover *cover_(uint8_t i) override { return this->covers_[i].get(); }
+  void prepare_cover_(uint8_t i) override;
+  SomfyTimeBasedCover *cover_(uint8_t i) override { return this->covers_[i]; }
   void cover_setup_(uint8_t i) override { this->covers_[i]->runtime_setup(); }
   void cover_loop_(uint8_t i) override { this->covers_[i]->runtime_loop(); }
   void apply_(uint8_t i) override;
@@ -136,7 +139,7 @@ class SomfyRtsSlots : public SomfySlotBank {
   std::string new_identity_(uint8_t i, const SlotParam &param, SlotRecord &rec) override;
 
   SomfyRtsHub *hub_{nullptr};
-  std::vector<std::unique_ptr<SomfyCover>> covers_;
+  std::vector<SomfyCover *> covers_;
 };
 #endif
 
@@ -145,11 +148,13 @@ class SomfyIohcSlots : public SomfySlotBank {
  public:
   SomfyIohcSlots() : SomfySlotBank('i', true, "iohc") {}
   void set_hub(SomfyIohcHub *hub) { this->hub_ = hub; }
+  /// One per slot, in slot order; codegen puts them in the entity list.
+  void add_cover(SomfyIohcCover *cover) { this->covers_.push_back(cover); }
   void setup() override;
 
  protected:
-  void make_cover_(uint8_t i) override;
-  cover::Cover *cover_(uint8_t i) override { return this->covers_[i].get(); }
+  void prepare_cover_(uint8_t i) override;
+  SomfyTimeBasedCover *cover_(uint8_t i) override { return this->covers_[i]; }
   void cover_setup_(uint8_t i) override { this->covers_[i]->runtime_setup(); }
   void cover_loop_(uint8_t i) override { this->covers_[i]->runtime_loop(); }
   void apply_(uint8_t i) override;
@@ -157,7 +162,7 @@ class SomfyIohcSlots : public SomfySlotBank {
   std::string new_identity_(uint8_t i, const SlotParam &param, SlotRecord &rec) override;
 
   SomfyIohcHub *hub_{nullptr};
-  std::vector<std::unique_ptr<SomfyIohcCover>> covers_;
+  std::vector<SomfyIohcCover *> covers_;
 };
 #endif
 

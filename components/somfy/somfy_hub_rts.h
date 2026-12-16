@@ -61,7 +61,7 @@ using RtsRxCallback = std::function<void(const RtsDecodedFrame &frame)>;
 // Human-readable name of an RTS command ("UP", "DOWN", ..., "UNKNOWN").
 const char *rts_command_name(RtsCommand cmd);
 
-/// RTS radio hub — owns the remote_transmitter (and optionally remote_receiver).
+/// RTS radio hub: owns the remote_transmitter (and optionally remote_receiver).
 /// Devices register for RX callbacks and call send_frame() for TX.
 class SomfyRtsHub : public Component, public remote_base::RemoteReceiverListener {
  public:
@@ -97,7 +97,7 @@ class SomfyRtsHub : public Component, public remote_base::RemoteReceiverListener
   uint32_t rx_last_ms_{0};
   bool rx_last_valid_{false};
 
-  bool decode_frame_(const remote_base::RawTimings &data, RtsDecodedFrame &decoded, bool debug_log = false);
+  bool decode_frame_(remote_base::RawTimingsView data, RtsDecodedFrame &decoded, bool debug_log = false);
   // True when this frame is another copy of the press we already dispatched.
   bool rx_is_duplicate_(uint32_t remote_code, uint16_t rolling_code);
 };

@@ -100,9 +100,18 @@ class Cover {
   CoverOperation last_published_operation{COVER_OPERATION_IDLE};
   /// When set, setup() restores this position instead of defaulting to 0.5.
   optional<CoverRestoreState> restore_value;
+  /// What configure_entity_() was given (nullptr until then).
+  const char *entity_name{nullptr};
+  uint32_t entity_key{0};
+  uint32_t entity_fields{0};
 
  protected:
   friend class CoverCall;
+  void configure_entity_(const char *name, uint32_t key, uint32_t fields) {
+    this->entity_name = name;
+    this->entity_key = key;
+    this->entity_fields = fields;
+  }
   virtual void control(const CoverCall &call) = 0;
   optional<CoverRestoreState> restore_state_() { return this->restore_value; }
 };

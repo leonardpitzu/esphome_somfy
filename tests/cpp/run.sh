@@ -17,7 +17,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 CXX="${CXX:-c++}"
-CXXFLAGS=(-std=c++17 -O1 -Wall -Wextra)
+CXXFLAGS=(-std=c++20 -O1 -Wall -Wextra)
 # The components follow ESPHome's C++20-leaning style and its non-virtual
 # component destructors; neither is a defect worth failing the suite over.
 # The spellings differ between compilers, and both reject the other's.

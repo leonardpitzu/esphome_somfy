@@ -1,12 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace esphome {
 namespace remote_base {
 
 using RawTimings = std::vector<int32_t>;
+// ESPHome 2026.12+: received timings arrive as a read-only view.
+using RawTimingsView = std::span<const int32_t>;
 
 class RemoteTransmitData {
  public:
@@ -20,7 +23,7 @@ class RemoteTransmitData {
 class RemoteReceiveData {
  public:
   explicit RemoteReceiveData(const RawTimings &data) : data_(data) {}
-  const RawTimings &get_raw_data() const { return this->data_; }
+  RawTimingsView get_raw_data() const { return this->data_; }
 
  protected:
   RawTimings data_;

@@ -154,7 +154,7 @@ const char *rts_command_name(RtsCommand cmd) {
   }
 }
 
-bool SomfyRtsHub::decode_frame_(const remote_base::RawTimings &data, RtsDecodedFrame &decoded_frame, bool debug_log) {
+bool SomfyRtsHub::decode_frame_(remote_base::RawTimingsView data, RtsDecodedFrame &decoded_frame, bool debug_log) {
   const int n = static_cast<int>(data.size());
   if (debug_log) {
     ESP_LOGD(TAG, "decode_frame_ ENTER n=%d first=%d second=%d", n, n > 0 ? static_cast<int>(data[0]) : 0,
@@ -375,7 +375,7 @@ bool SomfyRtsHub::rx_is_duplicate_(uint32_t remote_code, uint16_t rolling_code) 
 }
 
 bool SomfyRtsHub::on_receive(remote_base::RemoteReceiveData data) {
-  const auto &raw = data.get_raw_data();
+  const remote_base::RawTimingsView raw = data.get_raw_data();
 
   bool dbg = false;
 #ifdef USE_LOGGER

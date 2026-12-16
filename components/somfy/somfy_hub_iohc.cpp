@@ -7,9 +7,9 @@
 #include "esphome/core/helpers.h"
 #include <cinttypes>
 #include <cstring>
-// AES on ESP32/ESP-IDF needs the IDF mbedTLS config selected before the header.
-#define MBEDTLS_CONFIG_FILE "mbedtls/esp_config.h"
-#include <mbedtls/aes.h>
+// ESP-IDF's hardware AES driver: mbedtls/aes.h left the public API with
+// ESP-IDF 6 (mbedTLS 4, PSA only); aes/esp_aes.h ships in IDF 5.5 and 6.
+#include <aes/esp_aes.h>
 
 namespace esphome {
 namespace somfy {
@@ -25,11 +25,11 @@ uint16_t crc16_kermit(const uint8_t *data, size_t len) {
 }
 
 void aes128_ecb_encrypt(const uint8_t key[16], const uint8_t plaintext[16], uint8_t ciphertext[16]) {
-  mbedtls_aes_context ctx;
-  mbedtls_aes_init(&ctx);
-  mbedtls_aes_setkey_enc(&ctx, key, 128);
-  mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, plaintext, ciphertext);
-  mbedtls_aes_free(&ctx);
+  esp_aes_context ctx;
+  esp_aes_init(&ctx);
+  esp_aes_setkey(&ctx, key, 128);
+  esp_aes_crypt_ecb(&ctx, ESP_AES_ENCRYPT, plaintext, ciphertext);
+  esp_aes_free(&ctx);
 }
 
 void compute_2w_response(const uint8_t key[16], const uint8_t *frame_data, size_t frame_len,
@@ -50,7 +50,7 @@ void SomfyIohcHub::setup() {
   this->configure_radio_1w();
   this->cc1101_->register_listener(this);
   // Enter RX immediately so we can hear physical io-homecontrol remotes (and 2W
-  // feedback) from boot — the CC1101 does not auto-listen, and otherwise RX
+  // feedback) from boot; the CC1101 does not auto-listen, and otherwise RX
   // would only start after the first HA-initiated TX.
   this->cc1101_->begin_rx();
 }
@@ -279,7 +279,7 @@ std::vector<uint8_t> SomfyIohcHub::build_2w_frame_(uint32_t src, uint32_t dest, 
   std::vector<uint8_t> frame;
   frame.reserve(9 + data_len + 2);  // header + data + CRC
 
-  // CtrlByte0 placeholder — order=00, isOneWay=0; the 5-bit size field is filled
+  // CtrlByte0 placeholder: order=00, isOneWay=0; the 5-bit size field is filled
   // in once the body (ctrl1..data) is assembled.
   frame.push_back(0x00);
 

@@ -18,6 +18,12 @@ namespace somfy {
 
 class SomfyTimeBasedCover : public cover::Cover, public Component {
  public:
+  /// Name a slot cover from NVS at boot, before App.setup(). Codegen declares
+  /// it and lists it (ESPHome 2026.12+ forbids run-time entities); only its
+  /// name, key and flags come from the slot record.
+  void configure_slot_entity(const char *name, uint32_t entity_key, uint32_t entity_fields) {
+    this->configure_entity_(name, entity_key, entity_fields);
+  }
   void setup() override;
   void loop() override;
   void dump_config() override;
