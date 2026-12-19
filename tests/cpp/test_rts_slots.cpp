@@ -160,6 +160,7 @@ constexpr uint32_t STRANGER = 0x111111;       // a remote nobody linked
 constexpr uint16_t LIVE_COUNTER = 1000;       // a counter far from its initial value
 constexpr uint32_t TRAVEL_MS = 10000;
 constexpr uint8_t SHUTTER_DC = 3;             // device class index from codegen
+constexpr uint8_t GARAGE_DC = 7;              // another type's index
 constexpr uint8_t SLOT_COUNT = 4;
 const char *const LABEL = "Rex Window";
 
@@ -206,6 +207,10 @@ struct Boot {
   TestBank bank;
   /// The slot covers codegen declares.
   std::array<somfy::SomfyCover, SLOT_COUNT> covers;
+#ifdef USE_DEVICES
+  /// The per-slot devices codegen declares with sub_devices: true.
+  std::array<Device, SLOT_COUNT> devices;
+#endif
 
   Boot() {
     this->hub.set_remote_transmitter(&this->tx);
@@ -213,8 +218,13 @@ struct Boot {
     this->bank.set_hub(&this->hub);
     for (auto &c : this->covers)
       this->bank.add_cover(&c);
+#ifdef USE_DEVICES
+    for (auto &d : this->devices)
+      this->bank.add_device(&d);
+#endif
     this->bank.set_slot_count(SLOT_COUNT);
-    this->bank.set_device_class_index(SHUTTER_DC);
+    this->bank.set_device_class_index(somfy::CoverType::SHUTTER, SHUTTER_DC);
+    this->bank.set_device_class_index(somfy::CoverType::GARAGE, GARAGE_DC);
     this->bank.create_slots();
     this->bank.setup();
   }
@@ -428,6 +438,27 @@ static void test_update_slot() {
   check(counter("somfy", "KeyA") == LIVE_COUNTER, "update leaves the counter");
 }
 
+/// The cover type is stored, shown, needs a reboot and sets the device class.
+static void test_cover_type() {
+  printf("cover type\n");
+  nvs_with_slot0();
+  {
+    Boot boot;
+    check(boot.bank.store().record(0).cover_type == somfy::CoverType::SHUTTER, "a record without a type is a shutter");
+    check(contains(boot.json(), "\"cover_type\":\"shutter\""), "page shows the shutter type");
+    check(boot.act("update", 0, {{"cover_type", "door way"}}) == "unknown cover type", "unknown type refused");
+    check(!boot.bank.reboot_needed(), "a refused type changes nothing");
+    check(boot.act("update", 0, {{"cover_type", "garage"}}).empty(), "garage accepted");
+    check(boot.bank.store().record(0).cover_type == somfy::CoverType::GARAGE, "garage stored");
+    check(boot.bank.reboot_needed(), "a new type needs a reboot");
+    check(contains(boot.json(), "\"cover_type\":\"garage\""), "page shows the garage type");
+  }
+  Boot again;
+  const auto exposed = again.exposed();
+  check(exposed.size() == 1 && exposed[0]->entity_fields == GARAGE_DC, "garage device class after the reboot");
+  check(counter("somfy", "KeyA") == LIVE_COUNTER, "the type leaves the counter");
+}
+
 /// An unreadable record is shown as broken, never registered, and deletable.
 static void test_broken_record() {
   printf("broken record\n");
@@ -442,6 +473,35 @@ static void test_broken_record() {
   check(g_nvs.blobs.count("somfy_slots/rs03") == 0, "record erased");
 }
 
+#ifdef USE_DEVICES
+/// sub_devices: each slot's cover sits under its own device, named after the
+/// slot; the cover itself is unnamed so Home Assistant shows the device name.
+static void test_sub_devices() {
+  printf("sub-devices\n");
+  nvs_with_slot0();
+  Boot boot;
+  check(std::strcmp(boot.devices[0].get_name(), LABEL) == 0, "the used slot's device is named after the label");
+  check(boot.covers[0].entity_device == &boot.devices[0], "the cover sits under its slot's device");
+  check(boot.covers[0].entity_name != nullptr && boot.covers[0].entity_name[0] == '\0',
+        "the cover is unnamed (takes the device's name)");
+  check(boot.covers[0].entity_fields == SHUTTER_DC, "device class still carried");
+  check(std::strcmp(boot.devices[1].get_name(), "Somfy rts 2") == 0, "an empty slot's device has its place name");
+  check(boot.covers[1].entity_device == &boot.devices[1], "an empty slot's cover is still under its device");
+  check((boot.covers[1].entity_fields & (1U << ENTITY_FIELD_INTERNAL_SHIFT)) != 0, "an empty slot stays internal");
+  const auto exposed = boot.exposed();
+  check(exposed.size() == 1 && exposed[0] == &boot.covers[0], "only the used slot is exposed");
+  check(contains(boot.json(), "\"registered\":true"), "the used slot counts as registered");
+  check(boot.act("update", 0, {{"label", "Rex Bay"}}).empty() && boot.bank.reboot_needed(), "rename needs a reboot");
+  Boot again;
+  check(std::strcmp(again.devices[0].get_name(), "Rex Bay") == 0, "the device takes the new name after the reboot");
+}
+
+int main() {
+  test_sub_devices();
+  printf("%d/%d checks passed\n", g_passed, g_checks);
+  return g_passed == g_checks ? 0 : 1;
+}
+#else
 int main() {
   test_boot_from_nvs();
   test_reboot_writes_nothing();
@@ -449,7 +509,9 @@ int main() {
   test_rx_and_heard_list();
   test_page_actions();
   test_update_slot();
+  test_cover_type();
   test_broken_record();
   printf("%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;
 }
+#endif

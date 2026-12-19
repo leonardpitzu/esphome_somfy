@@ -87,6 +87,18 @@ run_suite "RTS slot bank" "$TMP/rts_slots" \
   ../../components/somfy/somfy_time_based_cover.cpp \
   ../../components/somfy/NVSRollingCodeStorage.cpp
 
+run_suite "RTS slot bank (sub_devices)" "$TMP/rts_slots_devices" \
+  -I stubs "${COMPONENT_WARNINGS[@]}" \
+  -DUSE_SOMFY_RTS -DUSE_SOMFY_SLOTS -DUSE_DEVICES \
+  test_rts_slots.cpp \
+  ../../components/somfy/somfy_slots.cpp \
+  ../../components/somfy/somfy_slot_store.cpp \
+  ../../components/somfy/somfy_record.cpp \
+  ../../components/somfy/somfy_rts.cpp \
+  ../../components/somfy/somfy_hub_rts.cpp \
+  ../../components/somfy/somfy_time_based_cover.cpp \
+  ../../components/somfy/NVSRollingCodeStorage.cpp
+
 run_suite "loop call" "$TMP/somfy_loop_call" \
   -pthread test_somfy_loop_call.cpp
 

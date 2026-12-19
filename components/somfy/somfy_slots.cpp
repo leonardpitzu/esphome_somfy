@@ -224,15 +224,34 @@ void SomfySlotBank::create_slots() {
   this->registered_.assign(this->slot_count_, false);
   for (uint8_t i = 0; i < this->slot_count_; i++) {
     this->prepare_cover_(i);
-    const uint32_t fields = static_cast<uint32_t>(this->device_class_index_) << ENTITY_FIELD_DC_SHIFT;
+    const bool used = this->store_->state(i) == SlotState::USED;
+    const CoverType type = used ? this->store_->record(i).cover_type : CoverType::SHUTTER;
+    const uint32_t fields = static_cast<uint32_t>(this->device_class_indices_[static_cast<uint8_t>(type)])
+                            << ENTITY_FIELD_DC_SHIFT;
     auto &buf = this->entity_names_[i];
-    if (this->store_->state(i) != SlotState::USED) {
+    if (used) {
+      snprintf(buf.data(), buf.size(), "%s", this->store_->record(i).label.c_str());
+    } else {
+      snprintf(buf.data(), buf.size(), "%s", this->default_name_(i).c_str());
+    }
+#ifdef USE_DEVICES
+    if (i < this->devices_.size()) {
+      // The device carries the slot's name; the cover, unnamed, shows as the
+      // device itself in Home Assistant.  The buffer outlives both.
+      this->devices_[i]->set_name(buf.data());
+      this->cover_(i)->set_slot_device(this->devices_[i]);
+      this->cover_(i)->configure_slot_entity("", 0, fields | (used ? 0 : 1U << ENTITY_FIELD_INTERNAL_SHIFT));
+      this->registered_[i] = used;
+      continue;
+    }
+#endif
+    if (!used) {
       // Every slot's cover is in the entity list (codegen); an unused one stays
       // internal, so HA and the web UI never see it.
+      buf[0] = '\0';
       this->cover_(i)->configure_slot_entity(buf.data(), 0, fields | (1U << ENTITY_FIELD_INTERNAL_SHIFT));
       continue;
     }
-    snprintf(buf.data(), buf.size(), "%s", this->store_->record(i).label.c_str());
     // Same object id hash as a YAML entity of this name: a slot labelled like
     // an old YAML cover keeps its HA entity and saved position.
     this->cover_(i)->configure_slot_entity(buf.data(), fnv1_hash_object_id(buf.data(), strlen(buf.data())), fields);
@@ -295,6 +314,8 @@ void SomfySlotBank::append_json(std::string &out) {
     if (state == SlotState::USED) {
       json_field(out, "label");
       json_string(out, rec.label);
+      json_field(out, "cover_type");
+      json_string(out, slot_cover_type_name(rec.cover_type));
       json_field(out, "protocol");
       json_string(out, slot_protocol_name(rec.protocol));
       json_field(out, "id");
@@ -391,13 +412,15 @@ std::string SomfySlotBank::handle(const std::string &action, uint8_t slot, const
   if (action == "update") {
     SlotRecord rec = this->store_->record(slot);
     const std::string old_label = rec.label;
+    const CoverType old_type = rec.cover_type;
     std::string why = this->update_(slot, param, false, rec);
     if (!why.empty())
       return why;
     why = this->store_->put(slot, rec);
     if (!why.empty())
       return why;
-    if (rec.label != old_label)
+    // Name and device class are fixed when the entities are listed at boot.
+    if (rec.label != old_label || rec.cover_type != old_type)
       this->reboot_needed_ = true;
     this->apply_(slot);
     return this->seed_counter_(slot, param);
@@ -449,6 +472,8 @@ std::string SomfySlotBank::update_(uint8_t i, const SlotParam &param, bool creat
   } else if (creating) {
     rec.label = this->default_name_(i);
   }
+  if (param("cover_type", text) && !slot_cover_type_parse(text, rec.cover_type))
+    return "unknown cover type";
   if (param("open_ms", text)) {
     if (!parse_uint(text, DURATION_MS_MIN, DURATION_MS_MAX, value))
       return "open time out of range";

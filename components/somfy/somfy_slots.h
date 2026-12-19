@@ -17,6 +17,9 @@
 #ifdef USE_SOMFY_SLOTS
 
 #include "somfy_slot_store.h"
+#ifdef USE_DEVICES
+#include "esphome/core/device.h"
+#endif
 #include "esphome/core/component.h"
 
 #include <array>
@@ -62,7 +65,15 @@ class SomfySlotBank : public Component {
 
   // ----- codegen -----
   void set_slot_count(uint8_t count) { this->slot_count_ = count; }
-  void set_device_class_index(uint8_t index) { this->device_class_index_ = index; }
+  /// The device class index (from codegen) each cover type is published with.
+  void set_device_class_index(CoverType type, uint8_t index) {
+    this->device_class_indices_[static_cast<uint8_t>(type)] = index;
+  }
+#ifdef USE_DEVICES
+  /// Opt-in (sub_devices: true): one Home Assistant device per slot, named
+  /// after the slot at boot.  The cover then takes the device's name.
+  void add_device(Device *device) { this->devices_.push_back(device); }
+#endif
   /// Load the records, prepare the covers, name the used ones and hide the
   /// rest.  Called from the generated setup(), before App.setup().
   void create_slots();
@@ -109,7 +120,10 @@ class SomfySlotBank : public Component {
   bool iohc_;
   const char *name_;
   uint8_t slot_count_{0};
-  uint8_t device_class_index_{0};
+  std::array<uint8_t, COVER_TYPE_COUNT> device_class_indices_{};
+#ifdef USE_DEVICES
+  std::vector<Device *> devices_;
+#endif
   NvsSlotStorage nvs_;
   std::unique_ptr<SlotStore> store_;
   /// Entity names fixed at boot; the cover keeps a pointer to its buffer.

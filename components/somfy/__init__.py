@@ -22,6 +22,7 @@ from esphome.components import (
 from esphome.const import CONF_ID, CONF_TYPE, PLATFORM_ESP32
 from esphome.core import CORE, ID, app_lists
 from esphome.core.entity_helpers import register_device_class
+from esphome.helpers import fnv1a_32bit_hash
 
 CODEOWNERS = ["@LeonardPitzu"]
 DEPENDENCIES = ["esp32"]
@@ -40,6 +41,8 @@ SomfyIohcSlots = somfy_ns.class_("SomfyIohcSlots", cg.Component)
 SomfyCover = somfy_ns.class_("SomfyCover", cover.Cover, cg.Component)
 SomfyIohcCover = somfy_ns.class_("SomfyIohcCover", cover.Cover, cg.Component)
 SomfyWeb = somfy_ns.class_("SomfyWeb", cg.Component)
+CoverType = somfy_ns.enum("CoverType", is_class=True)
+Device = cg.esphome_ns.class_("Device")
 
 CONF_REMOTE_TRANSMITTER = "remote_transmitter"
 CONF_REMOTE_RECEIVER = "remote_receiver"
@@ -49,6 +52,21 @@ CONF_SLOTS = "slots"
 CONF_SLOTS_ID = "slots_id"
 CONF_WEB_SERVER_BASE_ID = "web_server_base_id"
 CONF_WEB_ID = "web_id"
+CONF_SUB_DEVICES = "sub_devices"
+
+# Cover types a slot may be (somfy_record.h CoverType, same order); each is
+# published as the Home Assistant cover device class of the same name.
+COVER_TYPES = [
+    "shutter",
+    "awning",
+    "blind",
+    "curtain",
+    "shade",
+    "garage",
+    "gate",
+    "door",
+    "window",
+]
 
 TYPE_RTS = "rts"
 TYPE_IOHC = "iohc"
@@ -62,6 +80,9 @@ WEB_DATA_KEY = "somfy_web"
 
 SLOTS_SCHEMA = {
     cv.Optional(CONF_SLOTS, default=SLOTS_DEFAULT): cv.int_range(min=0, max=SLOTS_MAX),
+    # One Home Assistant device per slot instead of every cover on the node.
+    # Off by default: switching it moves the covers to new devices in HA.
+    cv.Optional(CONF_SUB_DEVICES, default=False): cv.boolean,
     # Every hub declares one; only the first hub with slots creates the page.
     cv.GenerateID(CONF_WEB_ID): cv.declare_id(SomfyWeb),
     cv.OnlyWith(CONF_WEB_SERVER_BASE_ID, "web_server_base"): cv.use_id(
@@ -165,7 +186,27 @@ async def _slots_to_code(config, hub, cover_class):
     await cg.register_component(bank, {})
     cg.add(bank.set_hub(hub))
     cg.add(bank.set_slot_count(config[CONF_SLOTS]))
-    cg.add(bank.set_device_class_index(register_device_class("shutter")))
+    for cover_type in COVER_TYPES:
+        cg.add(
+            bank.set_device_class_index(
+                getattr(CoverType, cover_type.upper()),
+                register_device_class(cover_type),
+            )
+        )
+    if config[CONF_SUB_DEVICES]:
+        # Named from the slot record at boot (create_slots); codegen only
+        # reserves one device per slot, as it does for the covers.
+        cg.add_define("USE_DEVICES")
+        for i in range(config[CONF_SLOTS]):
+            device_id = ID(
+                f"{config[CONF_SLOTS_ID].id}_device_{i}",
+                is_declaration=True,
+                type=Device,
+            )
+            device = cg.new_Pvariable(device_id)
+            cg.add(device.set_device_id(fnv1a_32bit_hash(device_id.id)))
+            app_lists.add_to_list("DEVICE", device)
+            cg.add(bank.add_device(device))
     # ESPHome 2026.12+ builds the entity lists at codegen, so every slot gets
     # its cover here; create_slots() names the used ones from NVS at boot and
     # hides the rest.

@@ -55,6 +55,7 @@ def _install_esphome_mocks():
         "esphome.const": const,
         "esphome.core": core,
         "esphome.core.entity_helpers": entity_helpers,
+        "esphome.helpers": esphome.helpers,
         "esphome.components": components,
         "esphome.components.button": components.button,
         "esphome.components.remote_base": components.remote_base,

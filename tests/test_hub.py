@@ -44,3 +44,23 @@ def test_slot_limit_matches_the_cpp_record():
     with open(record_h, encoding="utf-8") as handle:
         source = handle.read()
     assert f"SLOTS_MAX = {somfy.SLOTS_MAX}" in source
+
+
+def test_cover_types_match_the_cpp_enum():
+    """COVER_TYPES is indexed by somfy_record.h CoverType: same names, same order."""
+    record_h = somfy.os.path.join(somfy.os.path.dirname(somfy.__file__), "somfy_record.h")
+    with open(record_h, encoding="utf-8") as handle:
+        source = handle.read()
+    for index, name in enumerate(somfy.COVER_TYPES):
+        assert f"{name.upper()} = {index}," in source
+    assert f"COVER_TYPE_COUNT = {len(somfy.COVER_TYPES)};" in source
+
+
+def test_cover_types_match_the_page():
+    app_js = somfy.os.path.join(
+        somfy.os.path.dirname(somfy.__file__), "..", "..", "webserver", "app.js"
+    )
+    with open(app_js, encoding="utf-8") as handle:
+        source = handle.read()
+    listed = ", ".join(f'"{name}"' for name in somfy.COVER_TYPES)
+    assert f"var COVER_TYPES = [{listed}];" in source

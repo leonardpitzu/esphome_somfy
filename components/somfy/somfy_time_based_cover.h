@@ -12,6 +12,10 @@
 #include "esphome/components/cover/cover.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/defines.h"
+#ifdef USE_DEVICES
+#include "esphome/core/device.h"
+#endif
 
 namespace esphome {
 namespace somfy {
@@ -24,6 +28,10 @@ class SomfyTimeBasedCover : public cover::Cover, public Component {
   void configure_slot_entity(const char *name, uint32_t entity_key, uint32_t entity_fields) {
     this->configure_entity_(name, entity_key, entity_fields);
   }
+#ifdef USE_DEVICES
+  /// Put a slot cover under its own sub-device, before configure_slot_entity.
+  void set_slot_device(Device *device) { this->set_device_(device); }
+#endif
   void setup() override;
   void loop() override;
   void dump_config() override;

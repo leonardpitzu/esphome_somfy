@@ -255,9 +255,19 @@
     return '<label class="fld"><span>' + esc(label) + '</span><input name="' + esc(name) +
       '" type="checkbox"' + (on ? " checked" : "") + "></label>";
   }
+  // Cover types, as Home Assistant device classes (somfy_record.h CoverType).
+  var COVER_TYPES = ["shutter", "awning", "blind", "curtain", "shade", "garage", "gate", "door", "window"];
+  function typeSelect(current) {
+    var h = '<label class="fld"><span>Type</span><select name="cover_type">';
+    COVER_TYPES.forEach(function (t) {
+      h += '<option value="' + t + '"' + (t === current ? " selected" : "") + ">" + t + "</option>";
+    });
+    return h + "</select></label>";
+  }
   // The form fields shared by create and edit; times in seconds on screen.
   function formFields(bank, s) {
     var h = field("Name (entity)", "label", s ? s.label : "", "text", "e.g. Patio Door") +
+      typeSelect(s && s.cover_type ? s.cover_type : "shutter") +
       field("Open time, s", "open_s", s ? seconds(s.open_ms) : 30, "number") +
       field("Close time, s", "close_s", s ? seconds(s.close_ms) : 30, "number") +
       field("Repeats", "repeat", s ? s.repeat : 4, "number") +
@@ -275,6 +285,7 @@
     var v = function (n) { var e = form.elements[n]; return e ? e.value.trim() : ""; };
     var p = {
       label: v("label"),
+      cover_type: v("cover_type") || undefined,
       open_ms: v("open_s") === "" ? undefined : String(Math.round(parseFloat(v("open_s")) * 1000)),
       close_ms: v("close_s") === "" ? undefined : String(Math.round(parseFloat(v("close_s")) * 1000)),
       repeat: v("repeat") === "" ? undefined : v("repeat"),
@@ -351,7 +362,8 @@
     var state = s.operation !== "idle" ? s.operation : Math.round(s.position * 100) + "%";
     name.innerHTML = "<b>" + (s.slot + 1) + ". " + esc(s.label) + "</b>" +
       (s.registered ? "" : ' <span class="warn">reboot to show in HA</span>') +
-      "<small>" + esc(s.protocol.toUpperCase()) + " remote " + esc(s.id) + " - next code " +
+      "<small>" + (s.cover_type && s.cover_type !== "shutter" ? esc(s.cover_type) + " - " : "") +
+      esc(s.protocol.toUpperCase()) + " remote " + esc(s.id) + " - next code " +
       esc(s.counter == null ? "unreadable" : s.counter) + " - " + esc(state) + "</small>";
     ["open", "stop", "close"].forEach(function (verb) {
       button(verb.charAt(0).toUpperCase() + verb.slice(1), verb === "stop" ? "ghost" : null, function () { act(verb); });
