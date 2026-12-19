@@ -203,6 +203,8 @@ somfy:
 - Renaming a slot renames its device after the reboot.
 - Turning the option on or off moves the covers to new devices: Home Assistant creates new entities and
   the old ones become unavailable. Rename the new entity ids to the old ones if automations use them.
+- The saved positions are kept per device, so after switching each cover starts once at 50 %, until its
+  next full open or close.
 
 ---
 
