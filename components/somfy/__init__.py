@@ -186,6 +186,9 @@ async def _slots_to_code(config, hub, cover_class):
     await cg.register_component(bank, {})
     cg.add(bank.set_hub(hub))
     cg.add(bank.set_slot_count(config[CONF_SLOTS]))
+    # The covers are configured by hand (create_slots), not through
+    # setup_entity, so nothing else turns on device classes for them.
+    cg.add_define("USE_ENTITY_DEVICE_CLASS")
     for cover_type in COVER_TYPES:
         cg.add(
             bank.set_device_class_index(

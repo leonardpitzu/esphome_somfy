@@ -30,7 +30,7 @@ static constexpr uint32_t REBOOT_DELAY_MS = 500;
 static const char *const SLOT_PARAMS[] = {
     "bank",     "slot",    "action",         "label",       "remote_id",  "counter",       "open_ms",
     "close_ms", "repeat",  "my_bp",          "venetian",    "tilt_steps", "tilt_inverted", "my_tilt_step",
-    "remote",   "protocol", "encryption_key", "target_node",
+    "remote",   "protocol", "encryption_key", "target_node", "cover_type",
 };
 
 void SomfyWeb::setup() {
