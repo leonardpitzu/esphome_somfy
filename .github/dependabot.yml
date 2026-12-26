@@ -1,3 +1,4 @@
+# One pull request per ecosystem, so CI runs once for the lot.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -5,6 +6,9 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
     labels:
       - dependencies
       - automated
@@ -14,6 +18,9 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
     labels:
       - dependencies
       - automated
