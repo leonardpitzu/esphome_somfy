@@ -181,6 +181,30 @@ One node may carry both hubs (two radios); each gets its own slots and both show
 | `remote_receiver` | no, RTS | ESPHome `remote_receiver` ID (follow physical remotes, list heard remotes) |
 | `cc1101_id` | iohc only | ESPHome `cc1101` component ID |
 | `slots` | no | Cover places, 0 to 32 (default 8). Each reserves one cover entity at compile time; `0` builds a radio-only hub with no page |
+| `sub_devices` | no | `true` puts each slot under its own Home Assistant device, named after the slot (default `false`). See [One device per slot](#one-device-per-slot) |
+
+### One device per slot
+
+By default every slot's cover belongs to the node's own device in Home Assistant, so all the shutters of
+a house sit in one room. With `sub_devices: true`, each slot gets its own device, named after its label;
+the cover takes the device's name. Each shutter can then be put in its own area.
+
+```yaml
+somfy:
+  - type: rts
+    remote_transmitter: transmitter
+    slots: 5
+    sub_devices: true
+```
+
+- The devices are reserved at compile time, one per slot, like the covers. Home Assistant lists them all,
+  so set `slots:` to the number of shutters (plus spares you mean to fill): an empty slot shows as an
+  empty device named after its place (`Somfy rts 6`).
+- Renaming a slot renames its device after the reboot.
+- Turning the option on or off moves the covers to new devices: Home Assistant creates new entities and
+  the old ones become unavailable. Rename the new entity ids to the old ones if automations use them.
+- The saved positions are kept per device, so after switching each cover starts once at 50 %, until its
+  next full open or close.
 
 ---
 
@@ -217,6 +241,9 @@ A slot holds two different kinds of remote, and the page keeps them apart:
 
 ### What each control does
 
+- **Type**: what the slot drives (shutter, awning, blind, curtain, shade, garage, gate, door or window).
+  It is published as the cover's Home Assistant device class, so a garage door shows and behaves as one
+  in Home Assistant. Shutter is the default and what slots made before the field read as.
 - **New remote** on an empty slot: a label (the Home Assistant entity name), open and close times, the
   repeat count and, optionally, the remote id and the starting counter. Blank id generates a free one;
   blank counter starts at 1. Fill both in only to carry over a virtual remote the motor already knows
@@ -230,7 +257,7 @@ A slot holds two different kinds of remote, and the page keeps them apart:
   moves that slot's position estimate in Home Assistant. Nothing is transmitted. One remote may be linked
   to several slots (a group remote), and a slot takes up to 8 remotes; a slot with none follows no remote.
   Remove a link with the x on its chip.
-- **Edit** changes the label, times, repeat count, MY position (iohc) and the counter. Moving the counter
+- **Edit** changes the label, type, times, repeat count, MY position (iohc) and the counter. Moving the counter
   by hand resyncs a remote without pairing again; the motor ignores codes it has already seen, so move it
   back only to undo a mistake.
 - **Delete** frees the slot. Its counter stays in NVS, so a slot made there later never replays old codes.
@@ -242,7 +269,7 @@ it hides the slots above the new number without erasing them; their records and 
 come back when it is raised again. While hidden they are not checked for clashes, so don't reuse their
 remote ids meanwhile.
 
-Radio-side changes act at once. A new, renamed or deleted slot reaches Home Assistant only after a reboot:
+Radio-side changes act at once. A new, renamed, retyped or deleted slot reaches Home Assistant only after a reboot:
 the page shows a banner with a **Reboot** button. A label equal to an existing entity name keeps that
 entity id and its saved position.
 
@@ -275,12 +302,13 @@ The **Backup & restore** card downloads one CSV file and uploads it again.
 > don't trust, protect the web server with `auth:`, since anyone who reaches the page can download it.
 
 - The file starts with `# somfy backup v2`, then the header
-  `kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes`.
+  `kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes,cover_type`.
   Each `kind` fills only its own columns:
   - `slot`: one row per used slot: the counter's `key` and `namespace`, the remote `id` (hex), the next
     rolling code as `counter`, then protocol, slot number, label, key and node id (iohc), times in ms, MY
-    position in hundredths of a percent, repeat count, the tilt fields and the linked remotes (hex,
-    space-separated).
+    position in hundredths of a percent, repeat count, the tilt fields, the linked remotes (hex,
+    space-separated) and the type. The type is empty for a shutter, so a file whose slots are all shutters
+    still restores on firmware from before the column; a file from that firmware restores as shutters.
   - `rts` / `iohc`: a counter only (the first five columns), as written by the YAML-cover firmware. It
     restores the counter of the slot that uses that `key`, `namespace` and `id`; other rows are skipped.
 - Restore **validates the whole file before it writes anything**. A malformed row refuses the file and

@@ -15,7 +15,9 @@ namespace {
 
 // NVS blob layout version; bump on any change and keep decoding the old one.
 constexpr uint8_t RECORD_MAGIC[4] = {'S', 'O', 'M', 'S'};
-constexpr uint8_t RECORD_VERSION = 1;
+// v2 appends the cover type after the remotes; v1 records read as shutters.
+constexpr uint8_t RECORD_VERSION = 2;
+constexpr uint8_t RECORD_VERSION_V1 = 1;
 constexpr uint8_t FLAG_HAS_MY = 0x01;
 constexpr uint8_t FLAG_VENETIAN = 0x02;
 constexpr uint8_t FLAG_TILT_INVERTED = 0x04;
@@ -43,12 +45,13 @@ enum Column : size_t {
   COL_TILT_INVERTED,
   COL_MY_TILT_STEP,
   COL_REMOTES,
+  COL_COVER_TYPE,
   COLUMN_COUNT,
 };
 constexpr const char *BACKUP_HEADER = "# somfy backup v2\n";
 constexpr const char *BACKUP_COLUMNS =
     "kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,"
-    "my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes";
+    "my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes,cover_type";
 
 uint32_t fnv1a(const uint8_t *data, size_t len) {
   uint32_t hash = FNV_OFFSET;
@@ -263,6 +266,8 @@ std::string parse_slot_row(const std::vector<std::string> &f, BackupSlotRow &r) 
   }
   if (!parse_remotes(f[COL_REMOTES], rec.remotes))
     return "remotes must be up to " + std::to_string(SLOT_MAX_REMOTES) + " distinct hex ids";
+  if (!slot_cover_type_parse(f[COL_COVER_TYPE], rec.cover_type))
+    return "cover_type must be empty or a cover device class (shutter, garage, awning...)";
   return slot_record_check(rec);
 }
 
@@ -296,6 +301,45 @@ bool slot_protocol_parse(const std::string &name, SlotProtocol &out) {
 
 bool slot_protocol_is_iohc(SlotProtocol protocol) { return protocol != SlotProtocol::RTS; }
 
+const char *slot_cover_type_name(CoverType type) {
+  switch (type) {
+    case CoverType::SHUTTER:
+      return "shutter";
+    case CoverType::AWNING:
+      return "awning";
+    case CoverType::BLIND:
+      return "blind";
+    case CoverType::CURTAIN:
+      return "curtain";
+    case CoverType::SHADE:
+      return "shade";
+    case CoverType::GARAGE:
+      return "garage";
+    case CoverType::GATE:
+      return "gate";
+    case CoverType::DOOR:
+      return "door";
+    case CoverType::WINDOW:
+      return "window";
+  }
+  return "?";
+}
+
+bool slot_cover_type_parse(const std::string &name, CoverType &out) {
+  if (name.empty()) {
+    out = CoverType::SHUTTER;
+    return true;
+  }
+  for (uint8_t i = 0; i < COVER_TYPE_COUNT; i++) {
+    const auto type = static_cast<CoverType>(i);
+    if (name == slot_cover_type_name(type)) {
+      out = type;
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string slot_label_check(const std::string &label) {
   if (label.empty() || label.size() > SLOT_LABEL_MAX)
     return "label must be 1.." + std::to_string(SLOT_LABEL_MAX) + " bytes";
@@ -312,6 +356,8 @@ std::string slot_record_check(const SlotRecord &rec) {
   if (rec.protocol != SlotProtocol::RTS && rec.protocol != SlotProtocol::IOHC_1W &&
       rec.protocol != SlotProtocol::IOHC_2W)
     return "unknown protocol";
+  if (static_cast<uint8_t>(rec.cover_type) >= COVER_TYPE_COUNT)
+    return "unknown cover type";
   if (rec.remote_id == 0 || rec.remote_id > REMOTE_ID_MAX || (iohc && rec.remote_id == IOHC_BROADCAST_ID))
     return "remote id must be 000001..FFFFFF (and not the io-homecontrol broadcast id)";
   std::string why = slot_label_check(rec.label);
@@ -391,6 +437,7 @@ std::vector<uint8_t> slot_record_encode(const SlotRecord &rec) {
   put_u8(out, static_cast<uint8_t>(rec.remotes.size()));
   for (uint32_t r : rec.remotes)
     put_le(out, r, 3);
+  put_u8(out, static_cast<uint8_t>(rec.cover_type));
   put_le(out, fnv1a(out.data(), out.size()), 4);
   return out;
 }
@@ -403,7 +450,8 @@ bool slot_record_decode(const uint8_t *data, size_t len, SlotRecord &out) {
   if (fnv1a(data, len - 4) != Reader{data + len - 4, 4}.le(4))
     return false;
   rd.pos = sizeof(RECORD_MAGIC);
-  if (rd.le(1) != RECORD_VERSION)
+  const uint32_t version = rd.le(1);
+  if (version != RECORD_VERSION && version != RECORD_VERSION_V1)
     return false;
   SlotRecord rec;
   rec.protocol = static_cast<SlotProtocol>(rd.le(1));
@@ -429,6 +477,8 @@ bool slot_record_decode(const uint8_t *data, size_t len, SlotRecord &out) {
     return false;
   for (size_t i = 0; i < count; i++)
     rec.remotes.push_back(rd.le(3));
+  if (version != RECORD_VERSION_V1)
+    rec.cover_type = static_cast<CoverType>(rd.le(1));
   if (!rd.ok || rd.pos != rd.len || !slot_record_check(rec).empty())
     return false;
   out = rec;
@@ -514,6 +564,9 @@ std::string somfy_backup_line(const BackupSlotRow &row) {
       rec.venetian ? (rec.tilt_inverted ? "1" : "0") : "",
       rec.venetian ? std::to_string(rec.my_tilt_step) : "",
       remotes,
+      // Empty for a shutter: a backup without other types still restores on
+      // firmware from before the column.
+      rec.cover_type == CoverType::SHUTTER ? "" : slot_cover_type_name(rec.cover_type),
   });
 }
 

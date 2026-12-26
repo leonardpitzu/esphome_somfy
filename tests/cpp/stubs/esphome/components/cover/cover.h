@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef USE_DEVICES
+#include "esphome/core/device.h"
+#endif
+
 #include "esphome/core/helpers.h"
 
 #include <cstddef>
@@ -104,9 +108,16 @@ class Cover {
   const char *entity_name{nullptr};
   uint32_t entity_key{0};
   uint32_t entity_fields{0};
+#ifdef USE_DEVICES
+  /// The sub-device set_device_() was given (nullptr: the node's own device).
+  Device *entity_device{nullptr};
+#endif
 
  protected:
   friend class CoverCall;
+#ifdef USE_DEVICES
+  void set_device_(Device *device) { this->entity_device = device; }
+#endif
   void configure_entity_(const char *name, uint32_t key, uint32_t fields) {
     this->entity_name = name;
     this->entity_key = key;

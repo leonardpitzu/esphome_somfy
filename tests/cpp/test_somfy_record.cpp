@@ -69,7 +69,7 @@ bool same(const SlotRecord &a, const SlotRecord &b) {
                                                       a.tilt_inverted == b.tilt_inverted &&
                                                       a.my_tilt_step == b.my_tilt_step)) &&
          std::equal(std::begin(a.key), std::end(a.key), std::begin(b.key)) && a.target_node == b.target_node &&
-         a.remotes == b.remotes;
+         a.remotes == b.remotes && a.cover_type == b.cover_type;
 }
 
 bool decodes(const SlotRecord &rec) {
@@ -189,9 +189,66 @@ void test_blob() {
   bad[0] = 'X';
   check(!slot_record_decode(bad.data(), bad.size(), out), "wrong magic refused");
   bad = blob;
-  bad[4] = 2;
+  bad[4] = 3;
   check(!slot_record_decode(bad.data(), bad.size(), out), "unknown version refused");
   check(!slot_record_decode(nullptr, 0, out), "null refused");
+}
+
+/// FNV-1a, as the blob checksum, to build a version 1 blob by hand.
+uint32_t fnv1a(const std::vector<uint8_t> &data) {
+  uint32_t hash = 2166136261u;
+  for (uint8_t b : data) {
+    hash ^= b;
+    hash *= 16777619u;
+  }
+  return hash;
+}
+
+void test_cover_type() {
+  std::printf("cover type\n");
+  CoverType t = CoverType::GATE;
+  check(slot_cover_type_parse("", t) && t == CoverType::SHUTTER, "empty is a shutter");
+  check(slot_cover_type_parse("garage", t) && t == CoverType::GARAGE, "garage parses");
+  check(!slot_cover_type_parse("Garage", t), "names are lower case");
+  bool names_round_trip = true;
+  for (uint8_t i = 0; i < COVER_TYPE_COUNT; i++) {
+    const auto type = static_cast<CoverType>(i);
+    names_round_trip = names_round_trip && slot_cover_type_parse(slot_cover_type_name(type), t) && t == type;
+  }
+  check(names_round_trip, "every type's name parses back to it");
+
+  SlotRecord garage = rts_record();
+  garage.cover_type = CoverType::GARAGE;
+  check(decodes(garage), "garage record round-trips");
+  SlotRecord bad = garage;
+  bad.cover_type = static_cast<CoverType>(COVER_TYPE_COUNT);
+  check(!slot_record_check(bad).empty(), "out-of-range type refused");
+
+  // A version 1 blob (written before the field): version byte 1, no type byte.
+  std::vector<uint8_t> v1 = slot_record_encode(rts_record());
+  v1.resize(v1.size() - 5);  // checksum and the type byte
+  v1[4] = 1;
+  const uint32_t sum = fnv1a(v1);
+  for (int i = 0; i < 4; i++)
+    v1.push_back(static_cast<uint8_t>(sum >> (8 * i)));
+  SlotRecord out;
+  out.cover_type = CoverType::GATE;
+  check(slot_record_decode(v1.data(), v1.size(), out) && same(out, rts_record()), "version 1 blob reads as a shutter");
+
+  const std::string shutter_line = somfy_backup_line({0, 0, rts_record()});
+  check(shutter_line.back() == '\n' && shutter_line[shutter_line.size() - 2] == ',',
+        "a shutter writes an empty type cell (older firmware restores it)");
+  BackupFile file;
+  check(parses(somfy_backup_header() + somfy_backup_line({1, 0, garage}), file) && file.slots.size() == 1 &&
+            same(file.slots[0].rec, garage),
+        "garage backup row round-trips");
+  std::string old_row = somfy_backup_line({1, 0, rts_record()});
+  old_row.erase(old_row.size() - 2, 1);  // the 19-column row of older firmware
+  check(parses(somfy_backup_header() + old_row, file) && file.slots[0].rec.cover_type == CoverType::SHUTTER,
+        "a row without the type column restores as a shutter");
+  std::string typo = somfy_backup_line({1, 0, rts_record()});
+  typo.insert(typo.size() - 1, "barn");
+  check(refused(somfy_backup_header() + typo), "unknown type in a backup refused");
 }
 
 void test_hex() {
@@ -277,6 +334,7 @@ int main() {
   test_record_rules();
   test_remotes();
   test_blob();
+  test_cover_type();
   test_hex();
   test_backup_round_trip();
   test_legacy_rows();

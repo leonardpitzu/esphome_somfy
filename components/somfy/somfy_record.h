@@ -51,6 +51,21 @@ constexpr uint8_t TILT_STEPS_MAX = 254;
 
 enum class SlotProtocol : uint8_t { RTS = 0, IOHC_1W = 1, IOHC_2W = 2 };
 
+/// What the slot drives: the entity's Home Assistant device class.  Shutter is
+/// the default and what every record written before this field reads as.
+enum class CoverType : uint8_t {
+  SHUTTER = 0,
+  AWNING = 1,
+  BLIND = 2,
+  CURTAIN = 3,
+  SHADE = 4,
+  GARAGE = 5,
+  GATE = 6,
+  DOOR = 7,
+  WINDOW = 8,
+};
+constexpr uint8_t COVER_TYPE_COUNT = 9;
+
 struct SlotRecord {
   SlotProtocol protocol{SlotProtocol::RTS};
   uint32_t remote_id{0};
@@ -69,11 +84,17 @@ struct SlotRecord {
   uint8_t key[IOHC_KEY_BYTES]{};  ///< io-homecontrol only; all zero for RTS
   uint32_t target_node{0};        ///< 2W only
   std::vector<uint32_t> remotes;  ///< sorted, unique
+  CoverType cover_type{CoverType::SHUTTER};
 };
 
 const char *slot_protocol_name(SlotProtocol protocol);
 bool slot_protocol_parse(const std::string &name, SlotProtocol &out);
 bool slot_protocol_is_iohc(SlotProtocol protocol);
+
+/// The Home Assistant device class name ("shutter", "garage"...).
+const char *slot_cover_type_name(CoverType type);
+/// Empty text is a shutter, as in a backup written before the column existed.
+bool slot_cover_type_parse(const std::string &name, CoverType &out);
 
 /// Empty when `rec` may be stored, else why not.
 std::string slot_record_check(const SlotRecord &rec);
