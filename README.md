@@ -382,14 +382,18 @@ node id (6 hex digits). The PROG action sends the 1W pairing sequence and is not
 
 ## Adding shutters safely
 
+- Check the motor label or an existing remote before wiring and pairing: **Somfy RTS** (433.42 MHz OOK) and
+  **io-homecontrol** (868 MHz 2-FSK) require different CC1101 module/YAML configurations and cannot cross-pair
+  (`iohc 1W` pairs via `PROG` with a fresh slot key, while `iohc 2W` requires the installation system key and
+  motor node id without `PROG`).
 - Give each independently controlled shutter its own slot. The page refuses a remote id, counter or label
   already used by another slot. One virtual remote may be paired with several motors on purpose, but then
   they always move together: model that as one slot, not several.
 - To calibrate a shutter, first drive it fully closed. Time one uninterrupted trip to fully open, then one
   back to fully closed, and add a small allowance (a few tenths of a second) so the estimate reaches the end
-  stop. From a known end stop, recall MY and work out its percentage from the elapsed travel divided by the
-  full-travel time. Verify 25%, 50%, 75%, MY, physical-remote sync, reboot persistence and both end stops
-  before relying on automations.
+  stop. From a known end stop, recall `MY` (`iohc` slots or a physical remote) and work out its percentage
+  from the elapsed travel divided by the full-travel time. Verify 25%, 50%, 75%, `MY` (where configured),
+  physical-remote sync, reboot persistence and both end stops before relying on automations.
 - The position is dead reckoning, not motor feedback (RTS and iohc 1W). End-stop runs correct the
   accumulated error.
 - A factory erase of the ESP32, a lost counter or an accidental PROG can cost a motor pairing slot: take a
